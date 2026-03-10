@@ -1,0 +1,7 @@
+build/
+*.pb.{h,cc}
+.xmake/
+compile_commands.json
+# ignore note
+NOTE.md
+PLAN.md
