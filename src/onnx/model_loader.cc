@@ -5,6 +5,8 @@
 
 #include "fmt/core.h"
 
+#include "onnx/proto_formatter.h"
+
 namespace onnx_runner {
 
 bool LoadModel(std::string_view path, onnx::ModelProto& model) {
@@ -17,10 +19,7 @@ bool LoadModel(std::string_view path, onnx::ModelProto& model) {
         fmt::print(stderr, "Failed to parse model file: {}\n", path);
         return false;
     }
-    fmt::print("Loaded model: ir_version={}, opset={}, producer={}\n",
-               model.ir_version(),
-               model.opset_import_size() > 0 ? model.opset_import(0).version() : 0,
-               model.producer_name());
+    fmt::print("Loaded: {}\n", model);
     return true;
 }
 

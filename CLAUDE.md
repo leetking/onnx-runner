@@ -52,6 +52,14 @@ src/
 
 ## 踩坑记录
 
-- **GCC 版本**：系统默认 GCC 不支持 C++20，需 `scl enable devtoolset-11` 环境
+- **GCC 版本**：系统默认 GCC 不支持 C++20，需 `scl enable devtoolset-11` 环境，此时就可以使用 C++20
 - **proto 文件重命名**：`proto/onnx.proto` 源自 onnx 仓库的 `onnx/onnx.proto3`（非 ML 版本），xmake `protobuf.cpp` 规则不识别 `.proto3` 后缀
 - **OpenMP 大括号**：`#pragma omp parallel` 后 `{` 必须换行，pragma 会吞掉同行内容
+- **LITE_RUNTIME**：`onnx.proto` 指定了 `option optimize_for = LITE_RUNTIME`，生成的类继承 `MessageLite` 而非 `Message`，`ShortDebugString()` 只输出内存地址。需要格式化 proto 对象时必须逐类型显式特化 `fmt::formatter`，不能依赖通用 `ShortDebugString()`
+
+## 编码惯例
+
+- **proto3 字段访问**：直接访问内容判断有效性，不用 `has_xxx()`；仅在零值有歧义时例外（如 `has_dim_value()` 区分固定维度与符号维度）
+- **map 查找**：使用 C++20 `contains()` 判断 key 是否存在，不用 `find() == end()`
+- **循环风格**：优先 range-for，仅在需要索引等特殊场景才用传统 for
+- 不要添加 `Copyright` 相关注释
