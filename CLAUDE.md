@@ -15,20 +15,37 @@ xmake run onnx-runner --model models/mnist-8.onnx
 ## 目录结构
 
 ```
-proto/onnx.proto        — ONNX protobuf 定义，构建时自动生成 C++ 绑定
+proto/onnx.proto            — ONNX protobuf 定义，构建时自动生成 C++ 绑定
 src/
-  main.cc               — 入口，命令行解析
-  onnx/                 — 模型加载，protobuf 类型隔离在此层
-  tensor/               — (规划) N 维张量，行优先布局，broadcast
-  ops/                  — (规划) 算子实现，统一 Operator::Compute 接口
-    cpu/                —   CPU 内核，OpenMP 并行
-    vulkan/             —   Vulkan Compute 后端
-  runtime/              — (规划) Session 编排：加载→分配→执行→输出
+  main.cc                   — 入口，命令行解析，PGM 图片加载
+  onnx/                     — 模型加载，protobuf 类型隔离在此层
+    model_loader.{h,cc}     —   从文件加载 ModelProto
+    graph.{h,cc}            —   计算图内部表示，拓扑排序
+    proto_formatter.h       —   protobuf 对象的 fmt::formatter 特化
+  tensor/
+    tensor.{h,cc}           —   N 维张量，行优先布局，broadcast，FromProto
+  ops/
+    operator.h              —   算子抽象基类
+    op_registry.{h,cc}      —   算子注册表（单例 + REGISTER_OP 宏）
+    cpu/                    —   CPU 算子实现
+      arith.{h,cc}          —     Add, Sub, Mul, Div（broadcast 二元运算）
+      conv.{h,cc}           —     Conv 2D（支持 auto_pad, group, dilations）
+      relu.{h,cc}           —     Relu
+      maxpool.{h,cc}        —     MaxPool 2D
+      matmul.{h,cc}         —     MatMul（2D 矩阵乘）
+      reshape.{h,cc}        —     Reshape（支持 0 和 -1 维度）
+      softmax.{h,cc}        —     Softmax
+    omp/                    - （规划）omp 后端
+    vulkan/                 - （规划）vulkan 后端
+  runtime/
+    session.{h,cc}          —   推理会话：加载权重→按拓扑序执行→输出
+tests/
+  test_7.pgm                — 手写数字 7 的 PGM 测试图片
 ```
 
-## 执行流水线（规划）
+## 执行流水线
 
-模型加载 → 构建计算图 → 拓扑排序 → 算子分发 → 执行
+模型加载 → 构建计算图 → 拓扑排序 → 构建 Session（加载权重） → 设置输入 → 按拓扑序执行算子 → 读取输出
 
 ## 设计决策
 

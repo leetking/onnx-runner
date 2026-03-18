@@ -8,7 +8,7 @@
 #include <algorithm>
 #include <cmath>
 
-#include "fmt/core.h"
+#include "spdlog/spdlog.h"
 
 #include "onnx/graph.h"
 #include "ops/op_registry.h"
@@ -21,13 +21,13 @@ bool Softmax::Compute(std::vector<Tensor const*> const& inputs,
                       Node const& node)
 {
     if (inputs.size() != 1 || outputs.size() != 1) {
-        fmt::print(stderr, "Softmax: expected 1 input and 1 output\n");
+        spdlog::error("Softmax: expected 1 input and 1 output");
         return false;
     }
 
     auto const* x = inputs[0];
     if (x->GetDataType() != DataType::kFloat32) {
-        fmt::print(stderr, "Softmax: only float32 supported\n");
+        spdlog::error("Softmax: only float32 supported");
         return false;
     }
 
@@ -39,7 +39,7 @@ bool Softmax::Compute(std::vector<Tensor const*> const& inputs,
     int const rank = x->Rank();
     if (axis < 0) axis += rank;
     if (axis < 0 || axis >= rank) {
-        fmt::print(stderr, "Softmax: invalid axis {}\n", axis);
+        spdlog::error("Softmax: invalid axis {}", axis);
         return false;
     }
 

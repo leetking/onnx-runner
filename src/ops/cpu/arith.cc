@@ -4,7 +4,7 @@
 
 #include <functional>
 
-#include "fmt/core.h"
+#include "spdlog/spdlog.h"
 
 #include "onnx/graph.h"
 #include "ops/op_registry.h"
@@ -46,7 +46,7 @@ bool BroadcastBinaryOp(std::vector<Tensor const*> const& inputs,
                        Op op)
 {
     if (inputs.size() != 2 || outputs.size() != 1) {
-        fmt::print(stderr, "{}: expected 2 inputs and 1 output\n", op_name);
+        spdlog::error("{}: expected 2 inputs and 1 output", op_name);
         return false;
     }
 
@@ -54,13 +54,13 @@ bool BroadcastBinaryOp(std::vector<Tensor const*> const& inputs,
     auto const* b = inputs[1];
 
     if (a->GetDataType() != DataType::kFloat32 || b->GetDataType() != DataType::kFloat32) {
-        fmt::print(stderr, "{}: only float32 supported\n", op_name);
+        spdlog::error("{}: only float32 supported", op_name);
         return false;
     }
 
     auto out_shape = BroadcastShape(a->GetShape(), b->GetShape());
     if (!out_shape) {
-        fmt::print(stderr, "{}: incompatible shapes for broadcast\n", op_name);
+        spdlog::error("{}: incompatible shapes for broadcast", op_name);
         return false;
     }
 

@@ -9,7 +9,7 @@
 //   fmt::print("{}", node);   // Node(Conv, conv1, [X, W, B] -> [Y])
 #pragma once
 
-#include "fmt/core.h"
+#include "spdlog/fmt/fmt.h"
 
 #include "onnx.pb.h"
 

@@ -4,7 +4,7 @@
 #include <algorithm>
 #include <cstring>
 
-#include "fmt/core.h"
+#include "spdlog/spdlog.h"
 
 #include "onnx.pb.h"
 
@@ -144,7 +144,7 @@ std::optional<Tensor> Tensor::FromProto(onnx::TensorProto const& proto)
 {
     DataType dtype = ProtoDataType(proto.data_type());
     if (dtype == DataType::kUndefined) {
-        fmt::print(stderr, "Tensor::FromProto: unsupported data type {}\n", proto.data_type());
+        spdlog::error("Tensor::FromProto: unsupported data type {}", proto.data_type());
         return std::nullopt;
     }
 
@@ -159,9 +159,8 @@ std::optional<Tensor> Tensor::FromProto(onnx::TensorProto const& proto)
     if (!proto.raw_data().empty()) {
         // raw_data: little-endian 字节流，直接拷贝
         if (proto.raw_data().size() != total_bytes) {
-            fmt::print(stderr,
-                       "Tensor::FromProto: raw_data size mismatch: expected {}, got {}\n",
-                       total_bytes, proto.raw_data().size());
+            spdlog::error("Tensor::FromProto: raw_data size mismatch: expected {}, got {}",
+                      total_bytes, proto.raw_data().size());
             return std::nullopt;
         }
         std::memcpy(data.data(), proto.raw_data().data(), total_bytes);
@@ -172,9 +171,8 @@ std::optional<Tensor> Tensor::FromProto(onnx::TensorProto const& proto)
     switch (dtype) {
         case DataType::kFloat32: {
             if (proto.float_data_size() != num_elements) {
-                fmt::print(stderr,
-                           "Tensor::FromProto: float_data size mismatch: expected {}, got {}\n",
-                           num_elements, proto.float_data_size());
+                spdlog::error("Tensor::FromProto: float_data size mismatch: expected {}, got {}",
+                              num_elements, proto.float_data_size());
                 return std::nullopt;
             }
             std::memcpy(data.data(), proto.float_data().data(), total_bytes);
@@ -182,9 +180,8 @@ std::optional<Tensor> Tensor::FromProto(onnx::TensorProto const& proto)
         }
         case DataType::kInt64: {
             if (proto.int64_data_size() != num_elements) {
-                fmt::print(stderr,
-                           "Tensor::FromProto: int64_data size mismatch: expected {}, got {}\n",
-                           num_elements, proto.int64_data_size());
+                spdlog::error("Tensor::FromProto: int64_data size mismatch: expected {}, got {}",
+                              num_elements, proto.int64_data_size());
                 return std::nullopt;
             }
             std::memcpy(data.data(), proto.int64_data().data(), total_bytes);
@@ -192,9 +189,8 @@ std::optional<Tensor> Tensor::FromProto(onnx::TensorProto const& proto)
         }
         case DataType::kInt32: {
             if (proto.int32_data_size() != num_elements) {
-                fmt::print(stderr,
-                           "Tensor::FromProto: int32_data size mismatch: expected {}, got {}\n",
-                           num_elements, proto.int32_data_size());
+                spdlog::error("Tensor::FromProto: int32_data size mismatch: expected {}, got {}",
+                              num_elements, proto.int32_data_size());
                 return std::nullopt;
             }
             std::memcpy(data.data(), proto.int32_data().data(), total_bytes);
@@ -202,9 +198,8 @@ std::optional<Tensor> Tensor::FromProto(onnx::TensorProto const& proto)
         }
         case DataType::kDouble: {
             if (proto.double_data_size() != num_elements) {
-                fmt::print(stderr,
-                           "Tensor::FromProto: double_data size mismatch: expected {}, got {}\n",
-                           num_elements, proto.double_data_size());
+                spdlog::error("Tensor::FromProto: double_data size mismatch: expected {}, got {}",
+                              num_elements, proto.double_data_size());
                 return std::nullopt;
             }
             std::memcpy(data.data(), proto.double_data().data(), total_bytes);
@@ -214,10 +209,9 @@ std::optional<Tensor> Tensor::FromProto(onnx::TensorProto const& proto)
         case DataType::kInt8: {
             // ONNX 中 uint8/int8 存储在 int32_data 中（窄化转换）
             if (proto.int32_data_size() != num_elements) {
-                fmt::print(stderr,
-                           "Tensor::FromProto: int32_data size mismatch for {}: "
-                           "expected {}, got {}\n",
-                           DataTypeName(dtype), num_elements, proto.int32_data_size());
+                spdlog::error("Tensor::FromProto: int32_data size mismatch for {}: "
+                              "expected {}, got {}",
+                              DataTypeName(dtype), num_elements, proto.int32_data_size());
                 return std::nullopt;
             }
             for (int64_t i = 0; i < num_elements; ++i) {
@@ -226,8 +220,8 @@ std::optional<Tensor> Tensor::FromProto(onnx::TensorProto const& proto)
             break;
         }
         default:
-            fmt::print(stderr, "Tensor::FromProto: no typed field for dtype {}\n",
-                       DataTypeName(dtype));
+            spdlog::error("Tensor::FromProto: no typed field for dtype {}",
+                          DataTypeName(dtype));
             return std::nullopt;
     }
 

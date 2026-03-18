@@ -2,7 +2,7 @@
 // MatMul: 矩阵乘法，支持 2D×2D。
 #include "ops/cpu/matmul.h"
 
-#include "fmt/core.h"
+#include "spdlog/spdlog.h"
 
 #include "onnx/graph.h"
 #include "ops/op_registry.h"
@@ -15,7 +15,7 @@ bool MatMul::Compute(std::vector<Tensor const*> const& inputs,
                      Node const& /*node*/)
 {
     if (inputs.size() != 2 || outputs.size() != 1) {
-        fmt::print(stderr, "MatMul: expected 2 inputs and 1 output\n");
+        spdlog::error("MatMul: expected 2 inputs and 1 output");
         return false;
     }
 
@@ -23,11 +23,11 @@ bool MatMul::Compute(std::vector<Tensor const*> const& inputs,
     auto const* b = inputs[1];
 
     if (a->GetDataType() != DataType::kFloat32 || b->GetDataType() != DataType::kFloat32) {
-        fmt::print(stderr, "MatMul: only float32 supported\n");
+        spdlog::error("MatMul: only float32 supported");
         return false;
     }
     if (a->Rank() != 2 || b->Rank() != 2) {
-        fmt::print(stderr, "MatMul: only 2D matrices supported\n");
+        spdlog::error("MatMul: only 2D matrices supported");
         return false;
     }
 
@@ -38,7 +38,7 @@ bool MatMul::Compute(std::vector<Tensor const*> const& inputs,
     int64_t const n = b_shape[1];
 
     if (k != b_shape[0]) {
-        fmt::print(stderr, "MatMul: inner dimensions mismatch: {} vs {}\n", k, b_shape[0]);
+        spdlog::error("MatMul: inner dimensions mismatch: {} vs {}", k, b_shape[0]);
         return false;
     }
 

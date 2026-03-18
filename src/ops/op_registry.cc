@@ -1,7 +1,7 @@
 // OpRegistry 实现。
 #include "ops/op_registry.h"
 
-#include "fmt/core.h"
+#include "spdlog/spdlog.h"
 
 namespace onnx_runner {
 
@@ -15,7 +15,7 @@ void OpRegistry::Register(std::string_view op_type, OpFactory factory)
 {
     auto key = std::string(op_type);
     if (factories_.contains(key)) {
-        fmt::print(stderr, "OpRegistry: duplicate registration for '{}'\n", op_type);
+        spdlog::warn("OpRegistry: duplicate registration for '{}'", op_type);
         return;
     }
     factories_[std::move(key)] = std::move(factory);

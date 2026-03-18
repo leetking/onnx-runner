@@ -3,7 +3,8 @@
 
 #include <vector>
 
-#include "fmt/core.h"
+#include "spdlog/fmt/fmt.h"
+#include "spdlog/spdlog.h"
 
 #include "onnx/graph.h"
 #include "ops/op_registry.h"
@@ -19,13 +20,13 @@ bool Session::Build(Graph const& graph, Session& session)
     for (auto const& [name, proto_ptr] : graph.Initializers()) {
         auto tensor = Tensor::FromProto(*proto_ptr);
         if (!tensor) {
-            fmt::print(stderr, "Session::Build: failed to load initializer '{}'\n", name);
+            spdlog::error("Session::Build: failed to load initializer '{}'", name);
             return false;
         }
         session.tensors_[name] = std::move(*tensor);
     }
 
-    fmt::print("Session: loaded {} initializers\n", graph.Initializers().size());
+    spdlog::info("Session: loaded {} initializers", graph.Initializers().size());
     return true;
 }
 
@@ -46,7 +47,7 @@ bool Session::Run()
         // 创建算子
         auto op = registry.Create(node.op_type);
         if (!op) {
-            fmt::print(stderr, "  [SKIP] [{}] {} ({}): unregistered op\n",
+            spdlog::warn("[{}] {} ({}): unregistered op",
                        node.index, node.op_type, node.name);
             continue;
         }
@@ -61,8 +62,8 @@ bool Session::Run()
             }
             auto it = tensors_.find(in_name);
             if (it == tensors_.end() || it->second.Empty()) {
-                fmt::print(stderr, "  [SKIP] [{}] {} ({}): missing input '{}'\n",
-                           node.index, node.op_type, node.name, in_name);
+                spdlog::warn("[SKIP] [{}] {} ({}): missing input '{}'",
+                             node.index, node.op_type, node.name, in_name);
                 inputs_ready = false;
                 break;
             }
@@ -79,19 +80,19 @@ bool Session::Run()
 
         // 执行算子
         if (!op->Compute(inputs, outputs, node)) {
-            fmt::print(stderr, "  [FAIL] [{}] {} ({}): Compute failed\n",
-                       node.index, node.op_type, node.name);
+            spdlog::error("[FAIL] [{}] {} ({}): Compute failed",
+                          node.index, node.op_type, node.name);
             return false;
         }
 
-        fmt::print("  [OK]   [{}] {} ({})", node.index, node.op_type, node.name);
+        std::string msg = fmt::format("  [OK]   [{}] {} ({})", node.index, node.op_type, node.name);
         for (auto const& out_name : node.outputs) {
             auto it = tensors_.find(out_name);
             if (it != tensors_.end() && !it->second.Empty()) {
-                fmt::print(" → {}", it->second);
+                msg += fmt::format(" → {}", it->second);
             }
         }
-        fmt::print("\n");
+        spdlog::info("{}", msg);
     }
 
     return true;

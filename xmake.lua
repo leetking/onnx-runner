@@ -9,7 +9,7 @@ add_rules("mode.debug", "mode.release")
 
 -- 依赖
 add_requires("protobuf-cpp 3.*", {alias = "protobuf"})
-add_requires("fmt")
+add_requires("spdlog")
 add_requires("openmp")
 
 -- 主程序
@@ -19,5 +19,5 @@ target("onnx-runner")
     add_includedirs("src")
     add_files("proto/onnx.proto")               -- 内建的 protobuf.cpp 只识别 .proto 后缀，不识别 .proto3
     add_rules("protobuf.cpp")                   -- 使用 xmake 内建的 protobuf 代码生成规则
-    add_packages("protobuf", "fmt", "openmp")
+    add_packages("protobuf", "spdlog", "openmp")
 target_end()

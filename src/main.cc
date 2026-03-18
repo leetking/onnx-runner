@@ -6,7 +6,8 @@
 #include <string_view>
 #include <vector>
 
-#include "fmt/core.h"
+#include "spdlog/spdlog.h"
+#include "spdlog/fmt/fmt.h"
 
 #include "onnx.pb.h"
 #include "onnx/graph.h"
@@ -22,8 +23,8 @@ struct Options {
 };
 
 static void PrintUsage(char const* prog) {
-    fmt::print(stderr,
-            "Usage: {} --model <path> [--input <path.pgm>] [--backend cpu|omp|vulkan]\n",
+    fmt::print(
+            "Usage: {} --model <path> [--input <path.pgm>] [--backend cpu|omp|vulkan]",
             prog);
 }
 
@@ -40,12 +41,12 @@ static bool ParseArgs(int argc, char* argv[], Options& opts) {
         } else if (arg == "--help"sv || arg == "-h"sv) {
             return false;
         } else {
-            fmt::print(stderr, "Unknown option: {}\n", argv[i]);
+            spdlog::error("Unknown option: {}", argv[i]);
             return false;
         }
     }
     if (opts.model_path.empty()) {
-        fmt::print(stderr, "Error: --model is required\n");
+        spdlog::error("Error: --model is required");
         return false;
     }
     return true;
@@ -56,7 +57,7 @@ static std::optional<onnx_runner::Tensor> LoadPgm(std::string const& path)
 {
     std::ifstream ifs(path, std::ios::binary);
     if (!ifs) {
-        fmt::print(stderr, "Failed to open PGM file: {}\n", path);
+        spdlog::error("Failed to open PGM file: {}", path);
         return std::nullopt;
     }
 
@@ -64,7 +65,7 @@ static std::optional<onnx_runner::Tensor> LoadPgm(std::string const& path)
     std::string magic;
     ifs >> magic;
     if (magic != "P5") {
-        fmt::print(stderr, "PGM: unsupported format '{}', expected P5\n", magic);
+        spdlog::error("PGM: unsupported format '{}', expected P5", magic);
         return std::nullopt;
     }
 
@@ -86,7 +87,7 @@ static std::optional<onnx_runner::Tensor> LoadPgm(std::string const& path)
     ifs.get();  // 消费 header 后的单个空白字符
 
     if (width <= 0 || height <= 0 || maxval <= 0) {
-        fmt::print(stderr, "PGM: invalid dimensions {}x{} maxval={}\n", width, height, maxval);
+        spdlog::error("PGM: invalid dimensions {}x{} maxval={}", width, height, maxval);
         return std::nullopt;
     }
 
@@ -94,7 +95,7 @@ static std::optional<onnx_runner::Tensor> LoadPgm(std::string const& path)
     std::vector<uint8_t> pixels(width * height);
     ifs.read(reinterpret_cast<char*>(pixels.data()), pixels.size());
     if (!ifs) {
-        fmt::print(stderr, "PGM: failed to read pixel data\n");
+        spdlog::error("PGM: failed to read pixel data");
         return std::nullopt;
     }
 
@@ -107,11 +108,13 @@ static std::optional<onnx_runner::Tensor> LoadPgm(std::string const& path)
         data[i] = static_cast<float>(pixels[i]) * scale;
     }
 
-    fmt::print("Loaded PGM: {}x{} maxval={}\n", width, height, maxval);
+    spdlog::info("Loaded PGM: {}x{} maxval={}", width, height, maxval);
     return tensor;
 }
 
 int main(int argc, char* argv[]) {
+    spdlog::set_pattern("%^%L%$[%m-%d %H:%M:%S.%e] %v");
+
     Options opts;
     if (!ParseArgs(argc, argv, opts)) {
         PrintUsage(argv[0]);
@@ -120,32 +123,30 @@ int main(int argc, char* argv[]) {
 
     GOOGLE_PROTOBUF_VERIFY_VERSION;
 
-    fmt::print("model:   {}\ninput:   {}\nbackend: {}\n",
-               opts.model_path,
-               opts.input_path.empty() ? "(none)" : opts.input_path,
-               opts.backend);
+    spdlog::info("model:   {}", opts.model_path);
+    spdlog::info("input:   {}", opts.input_path.empty() ? "(none)" : opts.input_path);
+    spdlog::info("backend: {}", opts.backend);
 
     onnx::ModelProto model;
     if (!onnx_runner::LoadModel(opts.model_path, model)) {
         return 1;
     }
 
-    fmt::print("graph: {}\n", model.graph());
+    spdlog::info("graph: {}", model.graph());
 
     onnx_runner::Graph graph;
     if (!onnx_runner::Graph::Build(model.graph(), graph)) {
         return 1;
     }
 
-    fmt::print("\n=== Topological Order ({} nodes) ===\n",
-               graph.TopoOrder().size());
+    spdlog::info("=== Topological Order ({} nodes) ===", graph.TopoOrder().size());
     for (int idx : graph.TopoOrder()) {
         auto const& node = graph.Nodes()[idx];
-        fmt::print("  [{}] {} ({})\n", node.index, node.op_type, node.name);
+        spdlog::info("  [{}] {} ({})", node.index, node.op_type, node.name);
     }
 
     // 构建 Session
-    fmt::print("\n=== Session ===\n");
+    spdlog::info("=== Session ===");
     onnx_runner::Session session;
     if (!onnx_runner::Session::Build(graph, session)) {
         return 1;
@@ -158,7 +159,7 @@ int main(int argc, char* argv[]) {
         if (!input) return 1;
         // MNIST 只有一个外部输入
         auto const& input_name = graph.InputNames().at(0);
-        fmt::print("  feed '{}' → {}\n", input_name, *input);
+        spdlog::info("  feed '{}' → {}", input_name, *input);
         session.SetInput(input_name, std::move(*input));
     } else {
         // 无输入文件：构造零值 dummy 输入
@@ -170,44 +171,45 @@ int main(int argc, char* argv[]) {
             }
             auto dtype = static_cast<onnx_runner::DataType>(info.data_type);
             onnx_runner::Tensor dummy(shape, dtype);
-            fmt::print("  feed '{}' → {} (zeros)\n", name, dummy);
+            spdlog::info("  feed '{}' → {} (zeros)", name, dummy);
             session.SetInput(name, std::move(dummy));
         }
     }
 
     // 执行推理
-    fmt::print("\n=== Run ===\n");
+    spdlog::info("=== Run ===");
     if (!session.Run()) {
-        fmt::print(stderr, "Inference failed\n");
+        spdlog::error("Inference failed");
         return 1;
     }
 
     // 打印输出
-    fmt::print("\n=== Output ===\n");
+    spdlog::info("=== Output ===");
     for (auto const& name : graph.OutputNames()) {
         auto const* out = session.GetOutput(name);
         if (!out) {
-            fmt::print("  {} → not found\n", name);
+            spdlog::warn("  {} → not found", name);
             continue;
         }
-        fmt::print("  {} → {}\n", name, *out);
+        spdlog::info("  {} → {}", name, *out);
         if (out->GetDataType() == onnx_runner::DataType::kFloat32) {
             float const* data = out->Data<float>();
             int64_t const n = out->NumElements();
 
             // 打印 logits
-            fmt::print("  logits: [");
+            std::string logits_str = "  logits: [";
             for (int64_t i = 0; i < n && i < 20; ++i) {
-                if (i > 0) fmt::print(", ");
-                fmt::print("{:.4f}", data[i]);
+                if (i > 0) logits_str.append(", ");
+                logits_str.append(fmt::format("{:.4f}", data[i]));
             }
-            if (n > 20) fmt::print(", ...");
-            fmt::print("]\n");
+            if (n > 20) logits_str.append(", ...");
+            logits_str.append("]");
+            spdlog::info(logits_str);
 
             // 输出预测结果（argmax）
             int predicted = static_cast<int>(
                 std::max_element(data, data + n) - data);
-            fmt::print("  predicted digit: {}\n", predicted);
+            spdlog::info("  predicted digit: {}", predicted);
         }
     }
 

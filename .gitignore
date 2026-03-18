@@ -1,6 +1,7 @@
 build/
 *.pb.{h,cc}
 .xmake/
+.ccls
 compile_commands.json
 # ignore note
 NOTE.md

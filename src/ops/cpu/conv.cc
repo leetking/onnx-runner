@@ -4,7 +4,7 @@
 
 #include <vector>
 
-#include "fmt/core.h"
+#include "spdlog/spdlog.h"
 
 #include "onnx/graph.h"
 #include "ops/op_registry.h"
@@ -37,7 +37,7 @@ bool Conv::Compute(std::vector<Tensor const*> const& inputs,
                    Node const& node)
 {
     if (inputs.size() < 2 || inputs.size() > 3 || outputs.size() != 1) {
-        fmt::print(stderr, "Conv: expected 2-3 inputs and 1 output\n");
+        spdlog::error("Conv: expected 2-3 inputs and 1 output");
         return false;
     }
 
@@ -46,11 +46,11 @@ bool Conv::Compute(std::vector<Tensor const*> const& inputs,
     Tensor const* bias = (inputs.size() == 3) ? inputs[2] : nullptr;
 
     if (x->GetDataType() != DataType::kFloat32 || w->GetDataType() != DataType::kFloat32) {
-        fmt::print(stderr, "Conv: only float32 supported\n");
+        spdlog::error("Conv: only float32 supported");
         return false;
     }
     if (x->Rank() != 4 || w->Rank() != 4) {
-        fmt::print(stderr, "Conv: only 2D convolution supported (4D tensors)\n");
+        spdlog::error("Conv: only 2D convolution supported (4D tensors)");
         return false;
     }
 

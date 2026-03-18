@@ -6,7 +6,7 @@
 #include <string>
 #include <vector>
 
-#include "fmt/core.h"
+#include "spdlog/spdlog.h"
 
 #include "onnx/graph.h"
 #include "ops/op_registry.h"
@@ -32,23 +32,23 @@ bool MaxPool::Compute(std::vector<Tensor const*> const& inputs,
 {
     // MaxPool 可以有 1 或 2 个输出（第 2 个是 indices，可选）
     if (inputs.size() != 1 || outputs.empty()) {
-        fmt::print(stderr, "MaxPool: expected 1 input and at least 1 output\n");
+        spdlog::error("MaxPool: expected 1 input and at least 1 output");
         return false;
     }
 
     auto const* x = inputs[0];  // [N, C, H, W]
     if (x->GetDataType() != DataType::kFloat32) {
-        fmt::print(stderr, "MaxPool: only float32 supported\n");
+        spdlog::error("MaxPool: only float32 supported");
         return false;
     }
     if (x->Rank() != 4) {
-        fmt::print(stderr, "MaxPool: only 2D pooling supported\n");
+        spdlog::error("MaxPool: only 2D pooling supported");
         return false;
     }
 
     auto kernel_shape = GetIntsAttr(node, "kernel_shape", {});
     if (kernel_shape.size() != 2) {
-        fmt::print(stderr, "MaxPool: kernel_shape must have 2 elements\n");
+        spdlog::error("MaxPool: kernel_shape must have 2 elements");
         return false;
     }
 

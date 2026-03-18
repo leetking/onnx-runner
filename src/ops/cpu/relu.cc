@@ -4,7 +4,7 @@
 
 #include <algorithm>
 
-#include "fmt/core.h"
+#include "spdlog/spdlog.h"
 
 #include "onnx/graph.h"
 #include "ops/op_registry.h"
@@ -17,13 +17,13 @@ bool Relu::Compute(std::vector<Tensor const*> const& inputs,
                    Node const& /*node*/)
 {
     if (inputs.size() != 1 || outputs.size() != 1) {
-        fmt::print(stderr, "Relu: expected 1 input and 1 output\n");
+        spdlog::error("Relu: expected 1 input and 1 output");
         return false;
     }
 
     auto const* x = inputs[0];
     if (x->GetDataType() != DataType::kFloat32) {
-        fmt::print(stderr, "Relu: only float32 supported\n");
+        spdlog::error("Relu: only float32 supported");
         return false;
     }
 

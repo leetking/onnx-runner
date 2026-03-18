@@ -10,7 +10,7 @@
 #include <string_view>
 #include <vector>
 
-#include "fmt/core.h"
+#include "spdlog/fmt/fmt.h"
 
 namespace onnx {
 class TensorProto;

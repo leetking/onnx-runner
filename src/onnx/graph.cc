@@ -4,7 +4,7 @@
 #include <algorithm>
 #include <queue>
 
-#include "fmt/core.h"
+#include "spdlog/spdlog.h"
 
 namespace onnx_runner {
 
@@ -107,7 +107,7 @@ bool Graph::Build(onnx::GraphProto const& proto, Graph& graph)
 
     // 4. 拓扑排序
     if (!graph.TopologicalSort()) {
-        fmt::print(stderr, "Graph contains a cycle, topological sort failed\n");
+        spdlog::error("Graph contains a cycle, topological sort failed");
         return false;
     }
 

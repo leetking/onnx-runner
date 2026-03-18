@@ -3,7 +3,7 @@
 // shape 中 0 表示保持原维度，-1 表示自动推断。
 #include "ops/cpu/reshape.h"
 
-#include "fmt/core.h"
+#include "spdlog/spdlog.h"
 
 #include "onnx/graph.h"
 #include "ops/op_registry.h"
@@ -16,7 +16,7 @@ bool Reshape::Compute(std::vector<Tensor const*> const& inputs,
                       Node const& /*node*/)
 {
     if (inputs.size() != 2 || outputs.size() != 1) {
-        fmt::print(stderr, "Reshape: expected 2 inputs and 1 output\n");
+        spdlog::error("Reshape: expected 2 inputs and 1 output");
         return false;
     }
 
@@ -24,7 +24,7 @@ bool Reshape::Compute(std::vector<Tensor const*> const& inputs,
     auto const* shape_tensor = inputs[1];
 
     if (shape_tensor->GetDataType() != DataType::kInt64) {
-        fmt::print(stderr, "Reshape: shape tensor must be int64\n");
+        spdlog::error("Reshape: shape tensor must be int64");
         return false;
     }
 
@@ -40,14 +40,14 @@ bool Reshape::Compute(std::vector<Tensor const*> const& inputs,
         if (d == 0) {
             // 0 表示保持原维度
             if (i >= data->Rank()) {
-                fmt::print(stderr, "Reshape: dim {} uses 0 but input rank is {}\n", i, data->Rank());
+                spdlog::error("Reshape: dim {} uses 0 but input rank is {}", i, data->Rank());
                 return false;
             }
             d = data->GetShape()[i];
         }
         if (d == -1) {
             if (infer_dim >= 0) {
-                fmt::print(stderr, "Reshape: multiple -1 in shape\n");
+                spdlog::error("Reshape: multiple -1 in shape");
                 return false;
             }
             infer_dim = i;
@@ -65,15 +65,15 @@ bool Reshape::Compute(std::vector<Tensor const*> const& inputs,
 
     // 验证元素总数一致
     if (ShapeNumElements(new_shape) != data->NumElements()) {
-        fmt::print(stderr, "Reshape: element count mismatch: {} vs {}\n",
-                   ShapeNumElements(new_shape), data->NumElements());
+        spdlog::error("Reshape: element count mismatch: {} vs {}",
+                      ShapeNumElements(new_shape), data->NumElements());
         return false;
     }
 
     // 数据不变，clone 后 reshape
     Tensor result = data->Clone();
     if (!result.Reshape(std::move(new_shape))) {
-        fmt::print(stderr, "Reshape: reshape failed\n");
+        spdlog::error("Reshape: reshape failed");
         return false;
     }
     *outputs[0] = std::move(result);
