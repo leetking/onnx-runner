@@ -1,4 +1,4 @@
-// CPU Gemm 算子。
+// CPU Gemm （GEneral Matrix to Matrix Multiplication）算子。
 //
 // 通用矩阵乘加: Y = alpha * A' * B' + beta * C
 // 其中 A' = transA ? A^T : A,  B' = transB ? B^T : B

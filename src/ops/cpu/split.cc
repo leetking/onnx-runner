@@ -8,6 +8,8 @@
 #include "spdlog/spdlog.h"
 
 #include "onnx/graph.h"
+#include "ops/coord_helpers.h"
+#include "ops/op_helpers.h"
 #include "ops/op_registry.h"
 #include "tensor/tensor.h"
 
@@ -26,17 +28,13 @@ bool Split::Compute(std::vector<Tensor const*> const& inputs,
     auto const& data_shape = data->GetShape();
     int const rank = data->Rank();
 
-    int64_t axis = 0;
-    if (node.attributes.contains("axis")) {
-        axis = node.attributes.at("axis").i();
-    }
-    if (axis < 0) axis += rank;
-    if (axis < 0 || axis >= rank) {
-        spdlog::error("Split: invalid axis {}", axis);
+    auto axis = NormalizeAxis(GetAttr<int64_t>(node, "axis", 0), rank);
+    if (!axis) {
+        spdlog::error("Split: invalid axis");
         return false;
     }
 
-    int64_t const axis_size = data_shape[axis];
+    int64_t const axis_size = data_shape[*axis];
     int const num_outputs = static_cast<int>(outputs.size());
 
     // 获取 split sizes
@@ -72,9 +70,9 @@ bool Split::Compute(std::vector<Tensor const*> const& inputs,
 
     // 计算 outer 和 inner
     int64_t outer = 1;
-    for (int i = 0; i < axis; ++i) outer *= data_shape[i];
+    for (int i = 0; i < *axis; ++i) outer *= data_shape[i];
     int64_t inner = 1;
-    for (int i = static_cast<int>(axis) + 1; i < rank; ++i) inner *= data_shape[i];
+    for (int i = static_cast<int>(*axis) + 1; i < rank; ++i) inner *= data_shape[i];
 
     size_t const elem_size = DataTypeSize(data->GetDataType());
     uint8_t const* src = data->RawData();
@@ -82,7 +80,7 @@ bool Split::Compute(std::vector<Tensor const*> const& inputs,
     int64_t axis_offset = 0;
     for (int out_idx = 0; out_idx < num_outputs; ++out_idx) {
         Shape out_shape = data_shape;
-        out_shape[axis] = splits[out_idx];
+        out_shape[*axis] = splits[out_idx];
 
         Tensor result(out_shape, data->GetDataType());
         uint8_t* dst = result.RawData();

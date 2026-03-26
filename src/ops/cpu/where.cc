@@ -6,30 +6,11 @@
 #include "spdlog/spdlog.h"
 
 #include "onnx/graph.h"
+#include "ops/coord_helpers.h"
 #include "ops/op_registry.h"
 #include "tensor/tensor.h"
 
 namespace onnx_runner {
-
-namespace {
-
-// 将 broadcast 后的多维坐标映射到原始张量的 flat index。
-// rank_offset = out_rank - tensor_rank，用于对齐低维张量到高维输出的右侧。
-int64_t BroadcastIndex(int64_t const* coords, int out_rank,
-                       Shape const& shape, std::vector<int64_t> const& strides)
-{
-    int const tensor_rank = static_cast<int>(shape.size());
-    int const offset = out_rank - tensor_rank;
-    int64_t idx = 0;
-    for (int i = 0; i < tensor_rank; ++i) {
-        int64_t c = coords[i + offset];
-        if (shape[i] == 1) c = 0;  // broadcast 维度
-        idx += c * strides[i];
-    }
-    return idx;
-}
-
-}  // namespace
 
 bool Where::Compute(std::vector<Tensor const*> const& inputs,
                     std::vector<Tensor*> const& outputs,
@@ -90,8 +71,8 @@ bool Where::Compute(std::vector<Tensor const*> const& inputs,
             rem -= coords[d] * out_strides[d];
         }
 
-        int64_t cond_idx = BroadcastIndex(coords.data(), out_rank,
-                                           cond->GetShape(), cond_strides);
+        int64_t cond_idx = BroadcastFlatIndex(coords.data(), out_rank,
+                                              cond->GetShape(), cond_strides);
         // 判断 condition 元素是否非零（逐字节检查）
         bool is_true = false;
         uint8_t const* cond_elem = cond_data + cond_idx * cond_elem_size;
@@ -103,12 +84,12 @@ bool Where::Compute(std::vector<Tensor const*> const& inputs,
         }
 
         if (is_true) {
-            int64_t x_idx = BroadcastIndex(coords.data(), out_rank,
-                                            x->GetShape(), x_strides);
+            int64_t x_idx = BroadcastFlatIndex(coords.data(), out_rank,
+                                               x->GetShape(), x_strides);
             std::memcpy(out_data + flat * elem_size, x_data + x_idx * elem_size, elem_size);
         } else {
-            int64_t y_idx = BroadcastIndex(coords.data(), out_rank,
-                                            y->GetShape(), y_strides);
+            int64_t y_idx = BroadcastFlatIndex(coords.data(), out_rank,
+                                               y->GetShape(), y_strides);
             std::memcpy(out_data + flat * elem_size, y_data + y_idx * elem_size, elem_size);
         }
     }

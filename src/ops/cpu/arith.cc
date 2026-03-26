@@ -3,41 +3,17 @@
 #include "ops/cpu/arith.h"
 
 #include <cmath>
-#include <functional>
 
 #include "spdlog/spdlog.h"
 
 #include "onnx/graph.h"
+#include "ops/coord_helpers.h"
 #include "ops/op_registry.h"
 #include "tensor/tensor.h"
 
 namespace onnx_runner {
 
 namespace {
-
-void FlatToCoords(int64_t flat, Shape const& shape, std::vector<int64_t>& coords)
-{
-    auto const rank = static_cast<int>(shape.size());
-    coords.resize(rank);
-    for (int i = rank - 1; i >= 0; --i) {
-        coords[i] = flat % shape[i];
-        flat /= shape[i];
-    }
-}
-
-int64_t BroadcastFlatIndex(std::vector<int64_t> const& coords,
-                           Shape const& shape,
-                           std::vector<int64_t> const& strides,
-                           int rank_offset)
-{
-    int64_t idx = 0;
-    for (int i = 0; i < static_cast<int>(shape.size()); ++i) {
-        int64_t c = coords[i + rank_offset];
-        if (shape[i] == 1) c = 0;
-        idx += c * strides[i];
-    }
-    return idx;
-}
 
 // 类型化的 broadcast 二元运算核心逻辑。
 template <typename T, typename Op>
@@ -58,14 +34,12 @@ void BroadcastBinaryKernel(Tensor const* a, Tensor const* b, Tensor* result,
         auto a_strides = ComputeStrides(a_shape);
         auto b_strides = ComputeStrides(b_shape);
         int const out_rank = static_cast<int>(out_shape.size());
-        int const a_offset = out_rank - static_cast<int>(a_shape.size());
-        int const b_offset = out_rank - static_cast<int>(b_shape.size());
 
         std::vector<int64_t> coords;
         for (int64_t i = 0; i < num_elements; ++i) {
             FlatToCoords(i, out_shape, coords);
-            int64_t a_idx = BroadcastFlatIndex(coords, a_shape, a_strides, a_offset);
-            int64_t b_idx = BroadcastFlatIndex(coords, b_shape, b_strides, b_offset);
+            int64_t a_idx = BroadcastFlatIndex(coords.data(), out_rank, a_shape, a_strides);
+            int64_t b_idx = BroadcastFlatIndex(coords.data(), out_rank, b_shape, b_strides);
             out_data[i] = op(a_data[a_idx], b_data[b_idx]);
         }
     }

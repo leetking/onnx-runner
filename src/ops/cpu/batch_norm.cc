@@ -10,20 +10,11 @@
 #include "spdlog/spdlog.h"
 
 #include "onnx/graph.h"
+#include "ops/op_helpers.h"
 #include "ops/op_registry.h"
 #include "tensor/tensor.h"
 
 namespace onnx_runner {
-
-namespace {
-
-float GetFloatAttr(Node const& node, std::string const& name, float default_val)
-{
-    if (!node.attributes.contains(name)) return default_val;
-    return node.attributes.at(name).f();
-}
-
-}  // namespace
 
 bool BatchNorm::Compute(std::vector<Tensor const*> const& inputs,
                         std::vector<Tensor*> const& outputs,
@@ -50,7 +41,7 @@ bool BatchNorm::Compute(std::vector<Tensor const*> const& inputs,
         return false;
     }
 
-    float const epsilon = GetFloatAttr(node, "epsilon", 1e-5f);
+    float const epsilon = GetAttr<float>(node, "epsilon", 1e-5f);
 
     auto const& x_shape = x->GetShape();
     int64_t const num_channels = x_shape[1];

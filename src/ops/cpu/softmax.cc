@@ -11,6 +11,8 @@
 #include "spdlog/spdlog.h"
 
 #include "onnx/graph.h"
+#include "ops/coord_helpers.h"
+#include "ops/op_helpers.h"
 #include "ops/op_registry.h"
 #include "tensor/tensor.h"
 
@@ -32,25 +34,16 @@ bool Softmax::Compute(std::vector<Tensor const*> const& inputs,
     }
 
     // 读取 axis 属性，默认 -1
-    int64_t axis = -1;
-    if (node.attributes.contains("axis")) {
-        axis = node.attributes.at("axis").i();
-    }
     int const rank = x->Rank();
-    if (axis < 0) axis += rank;
-    if (axis < 0 || axis >= rank) {
-        spdlog::error("Softmax: invalid axis {}", axis);
+    auto axis = NormalizeAxis(GetAttr<int64_t>(node, "axis", -1), rank);
+    if (!axis) {
+        spdlog::error("Softmax: invalid axis");
         return false;
     }
 
     auto const& shape = x->GetShape();
 
-    // 将 shape 拆分为 outer × axis_dim × inner
-    int64_t outer = 1;
-    for (int i = 0; i < axis; ++i) outer *= shape[i];
-    int64_t const axis_dim = shape[axis];
-    int64_t inner = 1;
-    for (int i = axis + 1; i < rank; ++i) inner *= shape[i];
+    auto [outer, axis_dim, inner] = DecomposeAxis(shape, static_cast<int>(*axis));
 
     Tensor result(x->GetShape(), DataType::kFloat32);
     float const* in = x->Data<float>();

@@ -6,20 +6,12 @@
 #include "spdlog/spdlog.h"
 
 #include "onnx/graph.h"
+#include "ops/coord_helpers.h"
+#include "ops/op_helpers.h"
 #include "ops/op_registry.h"
 #include "tensor/tensor.h"
 
 namespace onnx_runner {
-
-namespace {
-
-int64_t GetIntAttr(Node const& node, std::string const& name, int64_t default_val)
-{
-    if (!node.attributes.contains(name)) return default_val;
-    return node.attributes.at(name).i();
-}
-
-}  // namespace
 
 bool Flatten::Compute(std::vector<Tensor const*> const& inputs,
                       std::vector<Tensor*> const& outputs,
@@ -32,20 +24,18 @@ bool Flatten::Compute(std::vector<Tensor const*> const& inputs,
 
     auto const* x = inputs[0];
     int const rank = x->Rank();
-    int64_t axis = GetIntAttr(node, "axis", 1);
-    if (axis < 0) axis += rank;
-
-    if (axis < 0 || axis > rank) {
-        spdlog::error("Flatten: invalid axis {}", axis);
+    auto axis = NormalizeAxisInclusive(GetAttr<int64_t>(node, "axis", 1), rank);
+    if (!axis) {
+        spdlog::error("Flatten: invalid axis");
         return false;
     }
 
     auto const& x_shape = x->GetShape();
 
     int64_t outer = 1;
-    for (int64_t i = 0; i < axis; ++i) outer *= x_shape[i];
+    for (int64_t i = 0; i < *axis; ++i) outer *= x_shape[i];
     int64_t inner = 1;
-    for (int64_t i = axis; i < rank; ++i) inner *= x_shape[i];
+    for (int64_t i = *axis; i < rank; ++i) inner *= x_shape[i];
 
     Tensor result = x->Clone();
     result.Reshape({outer, inner});

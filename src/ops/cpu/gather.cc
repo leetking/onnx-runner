@@ -9,6 +9,8 @@
 #include "spdlog/spdlog.h"
 
 #include "onnx/graph.h"
+#include "ops/coord_helpers.h"
+#include "ops/op_helpers.h"
 #include "ops/op_registry.h"
 #include "tensor/tensor.h"
 
@@ -29,32 +31,28 @@ bool Gather::Compute(std::vector<Tensor const*> const& inputs,
     auto const& data_shape = data->GetShape();
     int const data_rank = data->Rank();
 
-    int64_t axis = 0;
-    if (node.attributes.contains("axis")) {
-        axis = node.attributes.at("axis").i();
-    }
-    if (axis < 0) axis += data_rank;
-    if (axis < 0 || axis >= data_rank) {
-        spdlog::error("Gather: invalid axis {}", axis);
+    auto axis = NormalizeAxis(GetAttr<int64_t>(node, "axis", 0), data_rank);
+    if (!axis) {
+        spdlog::error("Gather: invalid axis");
         return false;
     }
 
-    int64_t const axis_size = data_shape[axis];
+    int64_t const axis_size = data_shape[*axis];
 
     // 构建输出 shape: data_shape[:axis] + indices_shape + data_shape[axis+1:]
     auto const& idx_shape = indices->GetShape();
     Shape out_shape;
-    for (int i = 0; i < axis; ++i) out_shape.push_back(data_shape[i]);
+    for (int i = 0; i < *axis; ++i) out_shape.push_back(data_shape[i]);
     for (auto d : idx_shape) out_shape.push_back(d);
-    for (int i = static_cast<int>(axis) + 1; i < data_rank; ++i) out_shape.push_back(data_shape[i]);
+    for (int i = static_cast<int>(*axis) + 1; i < data_rank; ++i) out_shape.push_back(data_shape[i]);
 
     Tensor result(out_shape, data->GetDataType());
 
     // 计算 outer/inner strides
     int64_t outer = 1;
-    for (int i = 0; i < axis; ++i) outer *= data_shape[i];
+    for (int i = 0; i < *axis; ++i) outer *= data_shape[i];
     int64_t inner = 1;
-    for (int i = static_cast<int>(axis) + 1; i < data_rank; ++i) inner *= data_shape[i];
+    for (int i = static_cast<int>(*axis) + 1; i < data_rank; ++i) inner *= data_shape[i];
 
     int64_t const num_indices = indices->NumElements();
     size_t const elem_size = DataTypeSize(data->GetDataType());

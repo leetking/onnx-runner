@@ -3,28 +3,15 @@
 #include "ops/cpu/maxpool.h"
 
 #include <limits>
-#include <string>
-#include <vector>
 
 #include "spdlog/spdlog.h"
 
 #include "onnx/graph.h"
+#include "ops/op_helpers.h"
 #include "ops/op_registry.h"
 #include "tensor/tensor.h"
 
 namespace onnx_runner {
-
-namespace {
-
-std::vector<int64_t> GetIntsAttr(Node const& node, std::string const& name,
-                                 std::vector<int64_t> default_val)
-{
-    if (!node.attributes.contains(name)) return default_val;
-    auto const& attr = node.attributes.at(name);
-    return {attr.ints().begin(), attr.ints().end()};
-}
-
-}  // namespace
 
 bool MaxPool::Compute(std::vector<Tensor const*> const& inputs,
                       std::vector<Tensor*> const& outputs,
@@ -46,14 +33,14 @@ bool MaxPool::Compute(std::vector<Tensor const*> const& inputs,
         return false;
     }
 
-    auto kernel_shape = GetIntsAttr(node, "kernel_shape", {});
+    auto kernel_shape = GetAttr<std::vector<int64_t>>(node, "kernel_shape", {});
     if (kernel_shape.size() != 2) {
         spdlog::error("MaxPool: kernel_shape must have 2 elements");
         return false;
     }
 
-    auto strides = GetIntsAttr(node, "strides", kernel_shape);  // 默认等于 kernel_shape
-    auto pads = GetIntsAttr(node, "pads", {0, 0, 0, 0});
+    auto strides = GetAttr<std::vector<int64_t>>(node, "strides", kernel_shape);
+    auto pads = GetAttr<std::vector<int64_t>>(node, "pads", {0, 0, 0, 0});
 
     auto const& shape = x->GetShape();
     int64_t const batch = shape[0];

@@ -7,6 +7,7 @@
 #include "spdlog/spdlog.h"
 
 #include "onnx/graph.h"
+#include "ops/op_helpers.h"
 #include "ops/op_registry.h"
 #include "tensor/tensor.h"
 
@@ -25,16 +26,10 @@ bool ShapeOp::Compute(std::vector<Tensor const*> const& inputs,
     int const rank = static_cast<int>(in_shape.size());
 
     // 支持 start/end 属性（opset 15+）
-    int64_t start = 0;
-    int64_t end = rank;
-    if (node.attributes.contains("start")) {
-        start = node.attributes.at("start").i();
-        if (start < 0) start += rank;
-    }
-    if (node.attributes.contains("end")) {
-        end = node.attributes.at("end").i();
-        if (end < 0) end += rank;
-    }
+    int64_t start = GetAttr<int64_t>(node, "start", 0);
+    int64_t end = GetAttr<int64_t>(node, "end", rank);
+    if (start < 0) start += rank;
+    if (end < 0) end += rank;
     start = std::max(start, int64_t{0});
     end = std::min(end, static_cast<int64_t>(rank));
 

@@ -2,35 +2,14 @@
 // ONNX Conv: inputs=[X, W, B(optional)], attributes: kernel_shape, strides, pads, dilations, group
 #include "ops/cpu/conv.h"
 
-#include <vector>
-
 #include "spdlog/spdlog.h"
 
 #include "onnx/graph.h"
+#include "ops/op_helpers.h"
 #include "ops/op_registry.h"
 #include "tensor/tensor.h"
 
 namespace onnx_runner {
-
-namespace {
-
-// 从 Node attributes 读取 ints 属性，不存在则返回 default_val。
-std::vector<int64_t> GetIntsAttr(Node const& node, std::string const& name,
-                                 std::vector<int64_t> default_val)
-{
-    if (!node.attributes.contains(name)) return default_val;
-    auto const& attr = node.attributes.at(name);
-    return {attr.ints().begin(), attr.ints().end()};
-}
-
-// 从 Node attributes 读取 int 属性，不存在则返回 default_val。
-int64_t GetIntAttr(Node const& node, std::string const& name, int64_t default_val)
-{
-    if (!node.attributes.contains(name)) return default_val;
-    return node.attributes.at(name).i();
-}
-
-}  // namespace
 
 bool Conv::Compute(std::vector<Tensor const*> const& inputs,
                    std::vector<Tensor*> const& outputs,
@@ -64,10 +43,10 @@ bool Conv::Compute(std::vector<Tensor const*> const& inputs,
     int64_t const kh = w_shape[2];
     int64_t const kw = w_shape[3];
 
-    int64_t const group = GetIntAttr(node, "group", 1);
-    auto strides = GetIntsAttr(node, "strides", {1, 1});
-    auto pads = GetIntsAttr(node, "pads", {0, 0, 0, 0});
-    auto dilations = GetIntsAttr(node, "dilations", {1, 1});
+    int64_t const group = GetAttr<int64_t>(node, "group", 1);
+    auto strides = GetAttr<std::vector<int64_t>>(node, "strides", {1, 1});
+    auto pads = GetAttr<std::vector<int64_t>>(node, "pads", {0, 0, 0, 0});
+    auto dilations = GetAttr<std::vector<int64_t>>(node, "dilations", {1, 1});
 
     // auto_pad 属性覆盖 pads
     std::string auto_pad;

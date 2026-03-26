@@ -29,6 +29,7 @@ src/
     op_registry.{h,cc}      —   算子注册表（单例 + REGISTER_OP 宏）
     cpu/                    —   CPU 算子实现
       arith.{h,cc}          —     Add, Sub, Mul, Div（broadcast 二元运算）
+      cast.{h,cc}           —     Cast（数据类型转换）
       conv.{h,cc}           —     Conv 2D（支持 auto_pad, group, dilations）
       relu.{h,cc}           —     Relu
       maxpool.{h,cc}        —     MaxPool 2D
@@ -81,3 +82,83 @@ tests/
 - **循环风格**：优先 range-for，仅在需要索引等特殊场景才用传统 for
 - 不要添加 `Copyright` 相关注释
 - **commit 格式**：消息体用 `- ` 逐条列出变更，不添加 Co-Authored-By 信息
+
+## 添加新算子步骤
+
+以添加 `Sigmoid` 为例：
+
+### 1. 创建头文件 `src/ops/cpu/sigmoid.h`
+
+```cpp
+// CPU Sigmoid 算子。
+#pragma once
+
+#include "ops/operator.h"
+
+namespace onnx_runner {
+
+class Sigmoid : public Operator
+{
+public:
+    std::string_view OpType() const override { return "Sigmoid"; }
+    bool Compute(std::vector<Tensor const*> const& inputs,
+                 std::vector<Tensor*> const& outputs,
+                 Node const& node) override;
+};
+
+}  // namespace onnx_runner
+```
+
+- 继承 `Operator`，实现 `OpType()`（返回 ONNX 规范中的算子名，大小写敏感）和 `Compute()`
+
+### 2. 创建实现文件 `src/ops/cpu/sigmoid.cc`
+
+```cpp
+// CPU Sigmoid 算子实现。
+#include "ops/cpu/sigmoid.h"
+
+#include <cmath>
+
+#include "spdlog/spdlog.h"
+
+#include "onnx/graph.h"
+#include "ops/op_registry.h"
+#include "tensor/tensor.h"
+
+namespace onnx_runner {
+
+bool Sigmoid::Compute(std::vector<Tensor const*> const& inputs,
+                      std::vector<Tensor*> const& outputs,
+                      Node const& /*node*/)
+{
+    if (inputs.size() != 1 || outputs.size() != 1) {
+        spdlog::error("Sigmoid: expected 1 input and 1 output");
+        return false;
+    }
+
+    auto const* x = inputs[0];
+    Tensor result(x->GetShape(), DataType::kFloat32);
+    float const* in = x->Data<float>();
+    float* out = result.Data<float>();
+    int64_t const n = x->NumElements();
+
+    for (int64_t i = 0; i < n; ++i) {
+        out[i] = 1.0f / (1.0f + std::exp(-in[i]));
+    }
+
+    *outputs[0] = std::move(result);
+    return true;
+}
+
+}  // namespace onnx_runner
+
+REGISTER_OP(onnx_runner::Sigmoid);
+```
+
+### 关键要点
+
+- **include 顺序**：对应头文件 → C/C++ 标准库 → 第三方库 → 项目头文件
+- **必须 include**：`ops/op_registry.h`（REGISTER_OP 宏）、`tensor/tensor.h`、`onnx/graph.h`（Node 定义）
+- **实现模式**：校验输入输出数量 → 校验数据类型 → 提取 node 属性（如有）→ 计算 → `*outputs[0] = std::move(result)`
+- **注册**：文件末尾、命名空间外放置 `REGISTER_OP(onnx_runner::YourOp);`，静态初始化时自动注册
+- **构建**：无需修改 `xmake.lua`，`src/**.cc` glob 自动发现新文件，直接 `xmake -j$(nproc)` 即可

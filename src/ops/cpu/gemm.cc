@@ -7,26 +7,11 @@
 #include "spdlog/spdlog.h"
 
 #include "onnx/graph.h"
+#include "ops/op_helpers.h"
 #include "ops/op_registry.h"
 #include "tensor/tensor.h"
 
 namespace onnx_runner {
-
-namespace {
-
-float GetFloatAttr(Node const& node, std::string const& name, float default_val)
-{
-    if (!node.attributes.contains(name)) return default_val;
-    return node.attributes.at(name).f();
-}
-
-int64_t GetIntAttr(Node const& node, std::string const& name, int64_t default_val)
-{
-    if (!node.attributes.contains(name)) return default_val;
-    return node.attributes.at(name).i();
-}
-
-}  // namespace
 
 bool Gemm::Compute(std::vector<Tensor const*> const& inputs,
                    std::vector<Tensor*> const& outputs,
@@ -50,10 +35,10 @@ bool Gemm::Compute(std::vector<Tensor const*> const& inputs,
         return false;
     }
 
-    float const alpha  = GetFloatAttr(node, "alpha", 1.0f);
-    float const beta   = GetFloatAttr(node, "beta", 1.0f);
-    int64_t const trans_a = GetIntAttr(node, "transA", 0);
-    int64_t const trans_b = GetIntAttr(node, "transB", 0);
+    float const alpha  = GetAttr<float>(node, "alpha", 1.0f);
+    float const beta   = GetAttr<float>(node, "beta", 1.0f);
+    int64_t const trans_a = GetAttr<int64_t>(node, "transA", 0);
+    int64_t const trans_b = GetAttr<int64_t>(node, "transB", 0);
 
     auto const& a_shape = a->GetShape();
     auto const& b_shape = b->GetShape();

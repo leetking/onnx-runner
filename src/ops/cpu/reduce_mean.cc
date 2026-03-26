@@ -4,11 +4,11 @@
 #include "ops/cpu/reduce_mean.h"
 
 #include <algorithm>
-#include <numeric>
 
 #include "spdlog/spdlog.h"
 
 #include "onnx/graph.h"
+#include "ops/op_helpers.h"
 #include "ops/op_registry.h"
 #include "tensor/tensor.h"
 
@@ -33,33 +33,10 @@ bool ReduceMean::Compute(std::vector<Tensor const*> const& inputs,
     int const rank = data->Rank();
 
     // keepdims 属性，默认 1
-    int64_t keepdims = 1;
-    if (node.attributes.contains("keepdims")) {
-        keepdims = node.attributes.at("keepdims").i();
-    }
+    int64_t keepdims = GetAttr<int64_t>(node, "keepdims", 1);
 
     // 获取 axes
-    std::vector<int64_t> axes;
-    if (inputs.size() == 2 && inputs[1] != nullptr && !inputs[1]->Empty()) {
-        // opset >= 18: axes 从第二个输入读取
-        auto const* axes_tensor = inputs[1];
-        int64_t const n = axes_tensor->NumElements();
-        for (int64_t i = 0; i < n; ++i) {
-            int64_t a = axes_tensor->Data<int64_t>()[i];
-            if (a < 0) a += rank;
-            axes.push_back(a);
-        }
-    } else if (node.attributes.contains("axes")) {
-        // opset < 18: axes 从属性读取
-        auto const& attr = node.attributes.at("axes").ints();
-        for (auto a : attr) {
-            if (a < 0) a += rank;
-            axes.push_back(a);
-        }
-    } else {
-        // 未指定 axes 时，规约所有维度
-        for (int i = 0; i < rank; ++i) axes.push_back(i);
-    }
+    auto axes = ReadAxes(inputs, 1, node, "axes", rank, true);
 
     std::sort(axes.begin(), axes.end());
 
