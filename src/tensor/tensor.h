@@ -26,6 +26,7 @@ enum class DataType : int {
     kInt8      = 3,   // ONNX TensorProto::INT8
     kInt32     = 6,   // ONNX TensorProto::INT32
     kInt64     = 7,   // ONNX TensorProto::INT64
+    kBool      = 9,   // ONNX TensorProto::BOOL
     kDouble    = 11,  // ONNX TensorProto::DOUBLE
 };
 
@@ -109,6 +110,10 @@ public:
         assert(flat_index >= 0 && flat_index < NumElements());
         return Data<T>()[flat_index];
     }
+
+    // 原始字节访问，不检查 dtype，用于 memcpy 等类型无关操作。
+    uint8_t* RawData() { return data_.data(); }
+    uint8_t const* RawData() const { return data_.data(); }
 
     // 零拷贝 reshape，仅更新 shape/strides。元素总数必须不变，否则返回 false。
     bool Reshape(Shape new_shape);

@@ -22,6 +22,7 @@ size_t DataTypeSize(DataType dtype)
         case DataType::kInt8:    return sizeof(int8_t);
         case DataType::kInt32:   return sizeof(int32_t);
         case DataType::kInt64:   return sizeof(int64_t);
+        case DataType::kBool:    return sizeof(bool);
         case DataType::kDouble:  return sizeof(double);
         default:                 return 0;
     }
@@ -35,6 +36,7 @@ std::string_view DataTypeName(DataType dtype)
         case DataType::kInt8:    return "int8";
         case DataType::kInt32:   return "int32";
         case DataType::kInt64:   return "int64";
+        case DataType::kBool:    return "bool";
         case DataType::kDouble:  return "float64";
         default:                 return "undefined";
     }
@@ -135,6 +137,7 @@ static DataType ProtoDataType(int onnx_type)
         case onnx::TensorProto::INT8:   return DataType::kInt8;
         case onnx::TensorProto::INT32:  return DataType::kInt32;
         case onnx::TensorProto::INT64:  return DataType::kInt64;
+        case onnx::TensorProto::BOOL:   return DataType::kBool;
         case onnx::TensorProto::DOUBLE: return DataType::kDouble;
         default:                         return DataType::kUndefined;
     }
@@ -206,8 +209,9 @@ std::optional<Tensor> Tensor::FromProto(onnx::TensorProto const& proto)
             break;
         }
         case DataType::kUint8:
-        case DataType::kInt8: {
-            // ONNX 中 uint8/int8 存储在 int32_data 中（窄化转换）
+        case DataType::kInt8:
+        case DataType::kBool: {
+            // ONNX 中 uint8/int8/bool 存储在 int32_data 中（窄化转换）
             if (proto.int32_data_size() != num_elements) {
                 spdlog::error("Tensor::FromProto: int32_data size mismatch for {}: "
                               "expected {}, got {}",
