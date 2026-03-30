@@ -232,4 +232,28 @@ std::optional<Tensor> Tensor::FromProto(onnx::TensorProto const& proto)
     return Tensor(std::move(shape), dtype, std::move(data));
 }
 
+// ---------------------------------------------------------------------------
+// ToProto: 将 Tensor 序列化为 ONNX TensorProto
+// ---------------------------------------------------------------------------
+
+onnx::TensorProto Tensor::ToProto(Tensor const& tensor, std::string_view name)
+{
+    onnx::TensorProto proto;
+
+    if (!name.empty()) {
+        proto.set_name(std::string(name));
+    }
+
+    proto.set_data_type(static_cast<int>(tensor.GetDataType()));
+
+    for (auto dim : tensor.GetShape()) {
+        proto.add_dims(dim);
+    }
+
+    // 统一使用 raw_data 格式，避免分类型写入 repeated 字段
+    proto.set_raw_data(tensor.RawData(), tensor.NumBytes());
+
+    return proto;
+}
+
 }  // namespace onnx_runner

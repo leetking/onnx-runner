@@ -79,6 +79,9 @@ public:
     // 这是唯一涉及 protobuf 的入口，实现在 tensor.cc。
     static std::optional<Tensor> FromProto(onnx::TensorProto const& proto);
 
+    // 将张量序列化为 ONNX TensorProto（raw_data 格式）。
+    static onnx::TensorProto ToProto(Tensor const& tensor, std::string_view name="");
+
     Shape const& GetShape() const { return shape_; }
     DataType GetDataType() const { return dtype_; }
     int64_t NumElements() const { return ShapeNumElements(shape_); }

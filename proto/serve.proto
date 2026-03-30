@@ -1,0 +1,18 @@
+syntax = "proto3";
+
+package onnx_runner;
+
+option optimize_for = LITE_RUNTIME;
+
+import "onnx.proto";
+
+// --serve 模式的请求/响应。
+// 张量名称、shape、dtype、数据全部由 TensorProto 自身携带。
+
+message ServeRequest {
+    repeated onnx.TensorProto inputs = 1;
+}
+
+message ServeResponse {
+    repeated onnx.TensorProto outputs = 1;
+}

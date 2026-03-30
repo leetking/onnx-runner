@@ -1,15 +1,18 @@
 #include <algorithm>
 #include <cstdint>
 #include <fstream>
+#include <iostream>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
 
 #include "spdlog/spdlog.h"
+#include "spdlog/sinks/ansicolor_sink.h"
 #include "spdlog/fmt/fmt.h"
 
 #include "onnx.pb.h"
+#include "serve.pb.h"
 #include "onnx/graph.h"
 #include "onnx/model_loader.h"
 #include "onnx/proto_formatter.h"
@@ -20,12 +23,14 @@ struct Options {
     std::string model_path;
     std::string input_path;
     std::string backend = "cpu";
+    bool serve = false;
 };
 
 static void PrintUsage(char const* prog) {
     fmt::print(
-            "Usage: {} --model <path> [--input <path.pgm>] [--backend cpu|omp|vulkan]",
-            prog);
+            "Usage: {} --model <path> [--input <path.pgm>] [--backend cpu|omp|vulkan]\n"
+            "       {} --model <path> --serve\n",
+            prog, prog);
 }
 
 static bool ParseArgs(int argc, char* argv[], Options& opts) {
@@ -38,6 +43,8 @@ static bool ParseArgs(int argc, char* argv[], Options& opts) {
             opts.input_path = argv[++i];
         } else if (arg == "--backend"sv && i + 1 < argc) {
             opts.backend = argv[++i];
+        } else if (arg == "--serve"sv) {
+            opts.serve = true;
         } else if (arg == "--help"sv || arg == "-h"sv) {
             return false;
         } else {
@@ -112,6 +119,74 @@ static std::optional<onnx_runner::Tensor> LoadPgm(std::string const& path)
     return tensor;
 }
 
+// ---------------------------------------------------------------------------
+// --serve 模式：通过 stdin/stdout 传输 ServeRequest/ServeResponse 进行推理。
+// 请求和响应各一条 protobuf 消息，内含 repeated TensorProto。
+// ---------------------------------------------------------------------------
+
+static int RunServe(onnx_runner::Graph const& graph)
+{
+    // 日志输出到 stderr，stdout 专用于协议数据
+    auto stderr_sink = std::make_shared<spdlog::sinks::ansicolor_stderr_sink_mt>();
+    auto logger = std::make_shared<spdlog::logger>("serve", stderr_sink);
+    logger->set_pattern("%^%L%$[%m-%d %H:%M:%S.%e] %v");
+    spdlog::set_default_logger(logger);
+
+    std::ios_base::sync_with_stdio(false);
+    std::cin.tie(nullptr);
+
+    spdlog::info("serve: ready, waiting for input on stdin ...");
+
+    // 读取整个 stdin 并解析 ServeRequest
+    std::string request_bytes(std::istreambuf_iterator<char>(std::cin), {});
+    onnx_runner::ServeRequest request;
+    if (!request.ParseFromString(request_bytes)) {
+        spdlog::error("serve: failed to parse ServeRequest");
+        return 1;
+    }
+
+    onnx_runner::Session session;
+    if (!onnx_runner::Session::Build(graph, session)) {
+        return 1;
+    }
+
+    for (auto const& proto : request.inputs()) {
+        std::string name = proto.name();
+        auto tensor = onnx_runner::Tensor::FromProto(proto);
+        if (!tensor) {
+            spdlog::error("serve: failed to convert TensorProto for input '{}'", name);
+            return 1;
+        }
+        spdlog::info("serve: input '{}' → {}", name, *tensor);
+        session.SetInput(name, std::move(*tensor));
+    }
+
+    if (!session.Run()) {
+        spdlog::error("serve: inference failed");
+        return 1;
+    }
+
+    // 构造 ServeResponse
+    onnx_runner::ServeResponse response;
+    for (auto const& name : graph.OutputNames()) {
+        auto const* tensor = session.GetOutput(name);
+        if (!tensor) {
+            spdlog::error("serve: output '{}' not found", name);
+            return 1;
+        }
+        *response.add_outputs() = onnx_runner::Tensor::ToProto(*tensor, name);
+    }
+
+    if (!response.SerializeToOstream(&std::cout)) {
+        spdlog::error("serve: failed to write ServeResponse");
+        return 1;
+    }
+    std::cout.flush();
+
+    spdlog::info("serve: done, {} outputs written", response.outputs_size());
+    return 0;
+}
+
 int main(int argc, char* argv[]) {
     spdlog::set_pattern("%^%L%$[%m-%d %H:%M:%S.%e] %v");
 
@@ -143,6 +218,13 @@ int main(int argc, char* argv[]) {
     for (int idx : graph.TopoOrder()) {
         auto const& node = graph.Nodes()[idx];
         spdlog::info("  [{}] {} ({})", node.index, node.op_type, node.name);
+    }
+
+    // --serve 模式
+    if (opts.serve) {
+        int ret = RunServe(graph);
+        google::protobuf::ShutdownProtobufLibrary();
+        return ret;
     }
 
     // 构建 Session
