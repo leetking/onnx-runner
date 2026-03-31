@@ -1,6 +1,9 @@
 // Session 实现。
 #include "runtime/session.h"
 
+#include <algorithm>
+#include <chrono>
+#include <numeric>
 #include <vector>
 
 #include "spdlog/fmt/fmt.h"
@@ -38,13 +41,23 @@ bool Session::SetInput(std::string const& name, Tensor tensor)
 
 bool Session::Run()
 {
+    using Clock = std::chrono::steady_clock;
+
     auto const& nodes = graph_->Nodes();
     auto const& registry = OpRegistry::Instance();
+
+    struct OpTiming {
+        int index;
+        std::string op_type;
+        std::string name;
+        double elapsed_ms;
+    };
+    std::vector<OpTiming> timings;
+    timings.reserve(graph_->TopoOrder().size());
 
     for (int idx : graph_->TopoOrder()) {
         auto const& node = nodes[idx];
 
-        // 创建算子
         auto op = registry.Create(node.op_type);
         if (!op) {
             spdlog::warn("[{}] {} ({}): unregistered op",
@@ -71,21 +84,26 @@ bool Session::Run()
         }
         if (!inputs_ready) continue;
 
-        // 准备输出：在 tensors_ 中插入空 Tensor，收集指针
         std::vector<Tensor*> outputs;
         for (auto const& out_name : node.outputs) {
             auto& t = tensors_[out_name];
             outputs.push_back(&t);
         }
 
-        // 执行算子
+        // 计时执行
+        auto t0 = Clock::now();
         if (!op->Compute(inputs, outputs, node)) {
             spdlog::error("[FAIL] [{}] {} ({}): Compute failed",
                           node.index, node.op_type, node.name);
             return false;
         }
+        auto t1 = Clock::now();
+        double elapsed_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
 
-        std::string msg = fmt::format("  [OK]   [{}] {} ({})", node.index, node.op_type, node.name);
+        timings.push_back({node.index, node.op_type, node.name, elapsed_ms});
+
+        std::string msg = fmt::format("  [OK]   [{}] {} ({}) {:.3f}ms",
+                                      node.index, node.op_type, node.name, elapsed_ms);
         for (auto const& out_name : node.outputs) {
             auto it = tensors_.find(out_name);
             if (it != tensors_.end() && !it->second.Empty()) {
@@ -93,6 +111,26 @@ bool Session::Run()
             }
         }
         spdlog::info("{}", msg);
+    }
+
+    // 打印耗时排名
+    if (!timings.empty()) {
+        double total_ms = std::accumulate(
+            timings.begin(), timings.end(), 0.0,
+            [](double sum, OpTiming const& t) { return sum + t.elapsed_ms; });
+
+        std::sort(timings.begin(), timings.end(),
+                  [](OpTiming const& a, OpTiming const& b) { return a.elapsed_ms > b.elapsed_ms; });
+
+        spdlog::info("=== Op Timing (top 10, total {:.3f}ms) ===", total_ms);
+        int shown = 0;
+        for (auto const& t : timings) {
+            if (shown >= 10) break;
+            double pct = total_ms > 0 ? t.elapsed_ms / total_ms * 100.0 : 0.0;
+            spdlog::info("  [{:2d}] {:>12} {:>8.3f}ms {:5.1f}%  {}",
+                         t.index, t.op_type, t.elapsed_ms, pct, t.name);
+            ++shown;
+        }
     }
 
     return true;

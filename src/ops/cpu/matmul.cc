@@ -30,17 +30,18 @@ namespace onnx_runner {
 
 namespace {
 
-// 朴素 2D 矩阵乘: C[m,n] = A[m,k] * B[k,n]
-void Gemm2D(float const* a, float const* b, float* c,
-            int64_t m, int64_t k, int64_t n)
+// 纯计算 2D 矩阵乘: C[m,n] += A[m,k] * B[k,n]
+// 调用前 C 必须已零初始化。i-k-j 循环序优化 B 的行扫描 cache 命中。
+void Gemm2DKernel(float const* a, float const* b, float* c,
+                  int64_t m, int64_t k, int64_t n)
 {
     for (int64_t i = 0; i < m; ++i) {
-        for (int64_t j = 0; j < n; ++j) {
-            float sum = 0.0f;
-            for (int64_t p = 0; p < k; ++p) {
-                sum += a[i * k + p] * b[p * n + j];
+        for (int64_t p = 0; p < k; ++p) {
+            float t = a[i * k + p];
+            #pragma omp simd
+            for (int64_t j = 0; j < n; ++j) {
+                c[i * n + j] += t * b[p * n + j];
             }
-            c[i * n + j] = sum;
         }
     }
 }
@@ -100,19 +101,12 @@ bool MatMul::Compute(std::vector<Tensor const*> const& inputs,
     Shape a_batch(a_shape.begin(), a_shape.end() - 2);
     Shape b_batch(b_shape.begin(), b_shape.end() - 2);
 
-    Shape out_batch;
-    if (a_batch.empty() && b_batch.empty()) {
-        // 纯 2D
-    } else {
-        if (a_batch.empty()) a_batch.push_back(1);
-        if (b_batch.empty()) b_batch.push_back(1);
-        auto bc = BroadcastShape(a_batch, b_batch);
-        if (!bc) {
-            spdlog::error("MatMul: batch dimensions not broadcastable");
-            return false;
-        }
-        out_batch = *bc;
+    auto bc = BroadcastShape(a_batch, b_batch);
+    if (!bc) {
+        spdlog::error("MatMul: batch dimensions not broadcastable");
+        return false;
     }
+    Shape out_batch = *bc;
 
     // 构建输出 shape
     Shape out_shape = out_batch;
@@ -128,20 +122,18 @@ bool MatMul::Compute(std::vector<Tensor const*> const& inputs,
     int64_t const mat_b_size = k * n;
     int64_t const mat_c_size = m * n;
 
-    if (out_batch.empty()) {
-        // 简单 2D matmul
-        Gemm2D(a_data, b_data, out_data, m, k, n);
-    } else {
-        // Batch matmul with broadcast
-        int64_t const batch_count = ShapeNumElements(out_batch);
-        int const batch_rank = static_cast<int>(out_batch.size());
+    int64_t const batch_count = ShapeNumElements(out_batch);
+    int const batch_rank = static_cast<int>(out_batch.size());
 
-        auto a_batch_strides = ComputeStrides(a_batch);
-        auto b_batch_strides = ComputeStrides(b_batch);
-        auto out_batch_strides = ComputeStrides(out_batch);
+    auto a_batch_strides = ComputeStrides(a_batch);
+    auto b_batch_strides = ComputeStrides(b_batch);
+    auto out_batch_strides = ComputeStrides(out_batch);
 
-        for (int64_t batch = 0; batch < batch_count; ++batch) {
-            // 展开 batch flat index 为 batch 坐标，再 broadcast 到 A、B
+    // 将 batch 和 m 展平为二维并行空间，兼顾 batch 并行和行级并行
+    #pragma omp parallel for collapse(2) if(batch_count * m * k * n > 10000)
+    for (int64_t batch = 0; batch < batch_count; ++batch) {
+        for (int64_t row = 0; row < m; ++row) {
+            // 展开 batch flat index 为 batch 坐标，broadcast 到 A、B
             int64_t a_offset = 0;
             int64_t b_offset = 0;
             int64_t rem = batch;
@@ -167,17 +159,16 @@ bool MatMul::Compute(std::vector<Tensor const*> const& inputs,
                 }
             }
 
-            Gemm2D(a_data + a_offset * mat_a_size,
-                   b_data + b_offset * mat_b_size,
-                   out_data + batch * mat_c_size,
-                   m, k, n);
+            Gemm2DKernel(a_data + a_offset * mat_a_size + row * k,
+                    b_data + b_offset * mat_b_size,
+                    out_data + batch * mat_c_size + row * n,
+                    1, k, n);
         }
     }
 
     // 如果原始输入是 1D，去掉对应维度
     if (squeeze_front || squeeze_back) {
-        Shape final_shape;
-        for (auto d : out_batch) final_shape.push_back(d);
+        Shape final_shape = out_batch;
         if (!squeeze_front) final_shape.push_back(m);
         if (!squeeze_back) final_shape.push_back(n);
         if (final_shape.empty()) final_shape.push_back(1);  // 标量 → [1]

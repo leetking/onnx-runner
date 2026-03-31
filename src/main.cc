@@ -1,7 +1,9 @@
 #include <algorithm>
+#include <chrono>
 #include <cstdint>
 #include <fstream>
 #include <iostream>
+#include <numeric>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -24,13 +26,15 @@ struct Options {
     std::string input_path;
     std::string backend = "cpu";
     bool serve = false;
+    int bench = 0;  // >0 时进行多轮 benchmark
 };
 
 static void PrintUsage(char const* prog) {
     fmt::print(
             "Usage: {} --model <path> [--input <path.pgm>] [--backend cpu|omp|vulkan]\n"
-            "       {} --model <path> --serve\n",
-            prog, prog);
+            "       {} --model <path> --serve\n"
+            "       {} --model <path> --bench N [--input <path.pgm>]\n",
+            prog, prog, prog);
 }
 
 static bool ParseArgs(int argc, char* argv[], Options& opts) {
@@ -45,6 +49,8 @@ static bool ParseArgs(int argc, char* argv[], Options& opts) {
             opts.backend = argv[++i];
         } else if (arg == "--serve"sv) {
             opts.serve = true;
+        } else if (arg == "--bench"sv && i + 1 < argc) {
+            opts.bench = std::stoi(argv[++i]);
         } else if (arg == "--help"sv || arg == "-h"sv) {
             return false;
         } else {
@@ -263,6 +269,75 @@ int main(int argc, char* argv[]) {
     if (!session.Run()) {
         spdlog::error("Inference failed");
         return 1;
+    }
+
+    // Benchmark 模式：多轮运行统计耗时
+    if (opts.bench > 0) {
+        using Clock = std::chrono::steady_clock;
+
+        spdlog::info("=== Benchmark ({} iterations) ===", opts.bench);
+
+        // warmup 1 次（已在上面执行过）
+        std::vector<double> durations;
+        durations.reserve(opts.bench);
+
+        for (int iter = 0; iter < opts.bench; ++iter) {
+            // 重建 session 以清除中间张量，保留权重
+            onnx_runner::Session bench_session;
+            if (!onnx_runner::Session::Build(graph, bench_session)) {
+                return 1;
+            }
+
+            // 重新设置输入
+            if (!opts.input_path.empty()) {
+                auto input = LoadPgm(opts.input_path);
+                if (!input) return 1;
+                bench_session.SetInput(graph.InputNames().at(0), std::move(*input));
+            } else {
+                for (auto const& name : graph.InputNames()) {
+                    auto const& info = graph.TensorMap().at(name);
+                    onnx_runner::Shape shape(info.shape.begin(), info.shape.end());
+                    for (auto& d : shape) {
+                        if (d < 0) d = 1;
+                    }
+                    auto dtype = static_cast<onnx_runner::DataType>(info.data_type);
+                    onnx_runner::Tensor dummy(shape, dtype);
+                    bench_session.SetInput(name, std::move(dummy));
+                }
+            }
+
+            // bench 轮次关闭逐算子日志
+            spdlog::set_level(spdlog::level::warn);
+            auto t0 = Clock::now();
+            if (!bench_session.Run()) {
+                spdlog::set_level(spdlog::level::info);
+                spdlog::error("Benchmark iteration {} failed", iter);
+                return 1;
+            }
+            auto t1 = Clock::now();
+            spdlog::set_level(spdlog::level::info);
+
+            double ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
+            durations.push_back(ms);
+        }
+
+        std::sort(durations.begin(), durations.end());
+        double sum = std::accumulate(durations.begin(), durations.end(), 0.0);
+        double mean = sum / static_cast<double>(durations.size());
+        double median = durations[durations.size() / 2];
+        double p95 = durations[static_cast<size_t>(durations.size() * 0.95)];
+        double min_val = durations.front();
+        double max_val = durations.back();
+
+        spdlog::info("=== Benchmark Results ({} iterations) ===", opts.bench);
+        spdlog::info("  mean:   {:.3f} ms", mean);
+        spdlog::info("  median: {:.3f} ms", median);
+        spdlog::info("  min:    {:.3f} ms", min_val);
+        spdlog::info("  max:    {:.3f} ms", max_val);
+        spdlog::info("  p95:    {:.3f} ms", p95);
+
+        google::protobuf::ShutdownProtobufLibrary();
+        return 0;
     }
 
     // 打印输出

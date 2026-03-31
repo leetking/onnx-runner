@@ -65,6 +65,7 @@ int64_t ShapeNumElements(Shape const& shape)
     return n;
 }
 
+// shape 中的数字构成了坐标（大端序）
 std::optional<Shape> BroadcastShape(Shape const& a, Shape const& b)
 {
     auto const rank = std::max(a.size(), b.size());

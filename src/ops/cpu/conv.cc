@@ -8,6 +8,7 @@
 #include "ops/op_helpers.h"
 #include "ops/op_registry.h"
 #include "tensor/tensor.h"
+#include <vector>
 
 namespace onnx_runner {
 
@@ -15,6 +16,8 @@ bool Conv::Compute(std::vector<Tensor const*> const& inputs,
                    std::vector<Tensor*> const& outputs,
                    Node const& node)
 {
+    using namespace std::string_literals;
+
     if (inputs.size() < 2 || inputs.size() > 3 || outputs.size() != 1) {
         spdlog::error("Conv: expected 2-3 inputs and 1 output");
         return false;
@@ -44,15 +47,11 @@ bool Conv::Compute(std::vector<Tensor const*> const& inputs,
     int64_t const kw = w_shape[3];
 
     int64_t const group = GetAttr<int64_t>(node, "group", 1);
-    auto strides = GetAttr<std::vector<int64_t>>(node, "strides", {1, 1});
-    auto pads = GetAttr<std::vector<int64_t>>(node, "pads", {0, 0, 0, 0});
-    auto dilations = GetAttr<std::vector<int64_t>>(node, "dilations", {1, 1});
-
+    auto strides = GetAttr(node, "strides", std::vector<int64_t>{1, 1});
+    auto pads = GetAttr(node, "pads", std::vector<int64_t>{0, 0, 0, 0});
+    auto dilations = GetAttr(node, "dilations", std::vector<int64_t>{1, 1});
     // auto_pad 属性覆盖 pads
-    std::string auto_pad;
-    if (node.attributes.contains("auto_pad")) {
-        auto_pad = node.attributes.at("auto_pad").s();
-    }
+    std::string auto_pad = GetAttr(node, "auto_pad", ""s);
     if (auto_pad == "SAME_UPPER" || auto_pad == "SAME_LOWER") {
         int64_t const dil_h = dilations[0];
         int64_t const dil_w = dilations[1];

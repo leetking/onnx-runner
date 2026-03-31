@@ -35,8 +35,8 @@ bool Gemm::Compute(std::vector<Tensor const*> const& inputs,
         return false;
     }
 
-    float const alpha  = GetAttr<float>(node, "alpha", 1.0f);
-    float const beta   = GetAttr<float>(node, "beta", 1.0f);
+    float const alpha  = GetAttr(node, "alpha", 1.0f);
+    float const beta   = GetAttr(node, "beta", 1.0f);
     int64_t const trans_a = GetAttr<int64_t>(node, "transA", 0);
     int64_t const trans_b = GetAttr<int64_t>(node, "transB", 0);
 

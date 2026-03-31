@@ -3,6 +3,7 @@ build/
 .xmake/
 .ccls
 compile_commands.json
+__pycache__/
 # ignore note
 NOTE.md
 PLAN.md
