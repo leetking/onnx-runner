@@ -4,6 +4,8 @@ build/
 .ccls
 compile_commands.json
 __pycache__/
-# ignore note
-NOTE.md
+CLAUDE.md
 PLAN.md
+TODO.md
+# ignore note
+notes/

@@ -16,7 +16,7 @@ class Graph;
 //   Session session;
 //   Session::Build(graph, session);
 //   session.SetInput("Input3", input_tensor);
-//   session.Run();
+//   session.Run("cpu");
 //   auto* output = session.GetOutput("Plus214_Output_0");
 class Session
 {
@@ -30,7 +30,8 @@ public:
     bool SetInput(std::string const& name, Tensor tensor);
 
     // 按拓扑序执行所有节点。未注册的算子跳过并警告。
-    bool Run();
+    // backend 指定后端名称（"cpu", "vulkan" 等），找不到时 fallback 到 "cpu"。
+    bool Run(std::string_view backend="cpu");
 
     // 获取输出张量，不存在返回 nullptr。
     Tensor const* GetOutput(std::string const& name) const;

@@ -103,10 +103,18 @@ inline void SetTensorAttr(Node& node, std::string const& name, onnx::TensorProto
     node.attributes[name] = std::move(attr);
 }
 
-// 从 OpRegistry 创建算子实例。
+// 从 OpRegistry 创建算子实例（默认 cpu 后端）。
 inline std::unique_ptr<Operator> CreateOp(std::string_view op_type)
 {
     auto op = OpRegistry::Instance().Create(op_type);
+    EXPECT_NE(op, nullptr) << "failed to create op: " << op_type;
+    return op;
+}
+
+// 从 OpRegistry 创建指定后端的算子实例。
+inline std::unique_ptr<Operator> CreateOp(std::string_view op_type, Backend backend)
+{
+    auto op = OpRegistry::Instance().Create(op_type, backend);
     EXPECT_NE(op, nullptr) << "failed to create op: " << op_type;
     return op;
 }

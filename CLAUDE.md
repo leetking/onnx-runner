@@ -83,6 +83,9 @@ tests/
 - 不要添加 `Copyright` 相关注释
 - **commit 格式**：消息体用 `- ` 逐条列出变更，不添加 Co-Authored-By 信息
 
+## OpenMP 使用指引
+参考文件 `notes/omp.md`
+
 ## 添加新算子步骤
 
 以添加 `Sigmoid` 为例：

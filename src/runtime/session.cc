@@ -39,7 +39,7 @@ bool Session::SetInput(std::string const& name, Tensor tensor)
     return true;
 }
 
-bool Session::Run()
+bool Session::Run(std::string_view backend)
 {
     using Clock = std::chrono::steady_clock;
 
@@ -58,7 +58,7 @@ bool Session::Run()
     for (int idx : graph_->TopoOrder()) {
         auto const& node = nodes[idx];
 
-        auto op = registry.Create(node.op_type);
+        auto op = registry.Create(node.op_type, BackendFromName(backend));
         if (!op) {
             spdlog::warn("[{}] {} ({}): unregistered op",
                        node.index, node.op_type, node.name);

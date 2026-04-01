@@ -266,7 +266,7 @@ int main(int argc, char* argv[]) {
 
     // 执行推理
     spdlog::info("=== Run ===");
-    if (!session.Run()) {
+    if (!session.Run(opts.backend)) {
         spdlog::error("Inference failed");
         return 1;
     }
@@ -309,7 +309,7 @@ int main(int argc, char* argv[]) {
             // bench 轮次关闭逐算子日志
             spdlog::set_level(spdlog::level::warn);
             auto t0 = Clock::now();
-            if (!bench_session.Run()) {
+            if (!bench_session.Run(opts.backend)) {
                 spdlog::set_level(spdlog::level::info);
                 spdlog::error("Benchmark iteration {} failed", iter);
                 return 1;

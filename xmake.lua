@@ -7,12 +7,21 @@ set_warnings("all")
 
 add_rules("mode.debug", "mode.release")
 
+-- 禁止跨 target 并行编译，确保 proto 头文件在所有依赖者编译前已生成
+set_policy("build.across_targets_in_parallel", false)
+
 -- 依赖
 add_requires("protobuf-cpp 3.*", {alias = "protobuf"})
 add_requires("spdlog")
 add_requires("openmp")
 -- main: true 表示使用 gtest 的 main 函数
 add_requires("gtest", {configs = {main = true}})
+-- Vulkan（本地包覆盖，WSI 默认关闭，仅保留 compute；需要 WSI 时开启对应配置）
+add_repositories("local-repo repo")
+add_requires("vulkan-headers")
+add_requires("vulkan-loader", {configs = {wayland = false, xcb = false, xlib = false}})
+-- TODO: 预期是可以的，但是 git cloen 失败了，后续看看
+--add_requires("glslang", {configs = {binaryonly = true}})
 
 -- 核心 object 库（除 main.cc 外的所有 src 代码 + proto）
 -- 使用 object 而非 static，避免链接器丢弃 REGISTER_OP 静态初始化符号
@@ -23,6 +32,11 @@ target("onnx-runner-core")
     add_files("proto/onnx.proto", "proto/serve.proto", {proto_public = true})
     add_rules("protobuf.cpp")
     add_packages("protobuf", "spdlog", "openmp", {public = true})
+    -- Vulkan
+    add_packages("vulkan-headers", "vulkan-loader", {public = true})
+    -- Shader 编译：GLSL → SPIR-V → C++ header（内置规则，需系统安装 glslangValidator）
+    add_rules("utils.glsl2spv", {bin2c = true})
+    add_files("src/vulkan/shaders/*.comp")
 target_end()
 
 -- 主程序
