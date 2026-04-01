@@ -40,10 +40,10 @@ bool VulkanContext::Init()
     VkApplicationInfo app_info{};
     app_info.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
     app_info.pApplicationName = "onnx-runner";
-    app_info.applicationVersion = VK_MAKE_VERSION(0, 1, 0);
+    app_info.applicationVersion = VK_MAKE_VERSION(0, 1, 0);     // TODO(alpha0x00) 构建时指定 (2026-04-02)
     app_info.pEngineName = "onnx-runner";
-    app_info.engineVersion = VK_MAKE_VERSION(0, 1, 0);
-    app_info.apiVersion = VK_API_VERSION_1_0;
+    app_info.engineVersion = VK_MAKE_VERSION(0, 1, 0);          // TODO(alpha0x00) 构建时调整 (2026-04-02)
+    app_info.apiVersion = VK_API_VERSION_1_0;                   // TODO(alpha0x00) 构建时根据 vulkan 版本指定 (2026-04-02)
 
     VkInstanceCreateInfo instance_ci{};
     instance_ci.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
@@ -62,6 +62,7 @@ bool VulkanContext::Init()
         return false;
     }
 
+    // TODO(alpha0x00) 根据惯例的环境变量指定使用哪个物理设备（或者全部都使用？） (2026-04-02)
     std::vector<VkPhysicalDevice> devices(device_count);
     vkEnumeratePhysicalDevices(instance_, &device_count, devices.data());
     physical_device_ = devices[0];

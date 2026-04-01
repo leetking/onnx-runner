@@ -8,7 +8,8 @@ set_warnings("all")
 add_rules("mode.debug", "mode.release")
 
 -- 禁止跨 target 并行编译，确保 proto 头文件在所有依赖者编译前已生成
-set_policy("build.across_targets_in_parallel", false)
+--set_policy("build.across_targets_in_parallel", false)
+set_policy("build.fence", false)
 
 -- 依赖
 add_requires("protobuf-cpp 3.*", {alias = "protobuf"})
