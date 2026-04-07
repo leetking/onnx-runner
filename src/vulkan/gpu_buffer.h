@@ -1,10 +1,9 @@
 // GPU buffer 封装。支持 device-local storage 和 host-visible staging buffer。
 #pragma once
 
-#include <cstddef>
 #include <cstdint>
 
-#include "vulkan/vulkan.h"
+#include "vulkan/vulkan.hpp"
 
 namespace onnx_runner {
 
@@ -16,25 +15,25 @@ public:
     GpuBuffer() = default;
 
     // 创建 device-local storage buffer（用于 compute shader 读写）。
-    static GpuBuffer CreateStorage(VkDevice device, VkPhysicalDevice physical_device,
-                                   VkDeviceSize size);
+    static GpuBuffer CreateStorage(vk::Device device, vk::PhysicalDevice physical_device,
+                                   vk::DeviceSize size);
 
     // 创建 host-visible staging buffer（用于 CPU↔GPU 数据传输）。
-    static GpuBuffer CreateStaging(VkDevice device, VkPhysicalDevice physical_device,
-                                   VkDeviceSize size);
+    static GpuBuffer CreateStaging(vk::Device device, vk::PhysicalDevice physical_device,
+                                   vk::DeviceSize size);
 
     // 从 CPU 上传数据到 device-local buffer，通过 staging buffer 中转。
     // staging 必须是 host-visible buffer，大小 >= this buffer。
-    bool Upload(void const* data, VkDeviceSize size,
-                GpuBuffer& staging, VkCommandPool pool, VkQueue queue);
+    bool Upload(void const* data, vk::DeviceSize size,
+                GpuBuffer& staging, vk::CommandPool pool, vk::Queue queue);
 
     // 从 device-local buffer 下载数据到 CPU，通过 staging buffer 中转。
-    bool Download(void* data, VkDeviceSize size,
-                  GpuBuffer& staging, VkCommandPool pool, VkQueue queue);
+    bool Download(void* data, vk::DeviceSize size,
+                  GpuBuffer& staging, vk::CommandPool pool, vk::Queue queue);
 
-    VkBuffer Handle() const { return buffer_; }
-    VkDeviceSize Size() const { return size_; }
-    bool IsValid() const { return buffer_ != VK_NULL_HANDLE; }
+    vk::Buffer Handle() const { return buffer_; }
+    vk::DeviceSize Size() const { return size_; }
+    bool IsValid() const { return static_cast<bool>(buffer_); }
 
     GpuBuffer(GpuBuffer const&) = delete;
     GpuBuffer& operator=(GpuBuffer const&) = delete;
@@ -43,23 +42,26 @@ public:
     ~GpuBuffer();
 
 private:
-    GpuBuffer(VkDevice device, VkBuffer buffer, VkDeviceMemory memory, VkDeviceSize size);
+    GpuBuffer(vk::Device device, vk::Buffer buffer, vk::DeviceMemory memory, vk::DeviceSize size);
 
-    static uint32_t FindMemoryType(VkPhysicalDevice physical_device,
-                                   uint32_t type_filter, VkMemoryPropertyFlags properties);
+    // 创建 buffer + 分配/绑定 memory 的公共流程。
+    static GpuBuffer CreateBuffer(vk::Device device, vk::PhysicalDevice physical_device,
+                                  vk::DeviceSize size, vk::BufferUsageFlags usage,
+                                  vk::MemoryPropertyFlags mem_props);
+
+    static uint32_t FindMemoryType(vk::PhysicalDevice physical_device,
+                                   uint32_t type_filter, vk::MemoryPropertyFlags properties);
+
+    void Release();
 
     // 在 staging buffer 上执行 map → memcpy → unmap。
-    bool WriteStaging(void const* data, VkDeviceSize size);
-    bool ReadStaging(void* data, VkDeviceSize size);
+    bool WriteStaging(void const* data, vk::DeviceSize size);
+    bool ReadStaging(void* data, vk::DeviceSize size);
 
-    // 录制并提交单次 copy command。
-    static bool CopyBuffer(VkDevice device, VkCommandPool pool, VkQueue queue,
-                           VkBuffer src, VkBuffer dst, VkDeviceSize size);
-
-    VkDevice device_ = VK_NULL_HANDLE;
-    VkBuffer buffer_ = VK_NULL_HANDLE;
-    VkDeviceMemory memory_ = VK_NULL_HANDLE;
-    VkDeviceSize size_ = 0;
+    vk::Device device_;
+    vk::Buffer buffer_;
+    vk::DeviceMemory memory_;
+    vk::DeviceSize size_ = 0;
 };
 
 }  // namespace onnx_runner

@@ -4,7 +4,7 @@
 
 #include <cstdint>
 
-#include "vulkan/vulkan.h"
+#include "vulkan/vulkan.hpp"
 
 namespace onnx_runner {
 
@@ -15,13 +15,13 @@ class VulkanContext
 public:
     static VulkanContext& Instance();
 
-    bool IsValid() const { return device_ != VK_NULL_HANDLE; }
+    bool IsValid() const { return static_cast<bool>(device_); }
 
-    VkDevice Device() const { return device_; }
-    VkPhysicalDevice PhysicalDevice() const { return physical_device_; }
-    VkQueue ComputeQueue() const { return compute_queue_; }
+    vk::Device Device() const { return device_; }
+    vk::PhysicalDevice PhysicalDevice() const { return physical_device_; }
+    vk::Queue ComputeQueue() const { return compute_queue_; }
     uint32_t ComputeQueueFamily() const { return queue_family_index_; }
-    VkCommandPool CommandPool() const { return command_pool_; }
+    vk::CommandPool CommandPool() const { return command_pool_; }
 
     uint32_t MaxWorkgroupSizeX() const { return max_workgroup_size_x_; }
     uint32_t MaxWorkgroupSizeY() const { return max_workgroup_size_y_; }
@@ -35,11 +35,11 @@ private:
     VulkanContext();
     bool Init();
 
-    VkInstance instance_ = VK_NULL_HANDLE;
-    VkPhysicalDevice physical_device_ = VK_NULL_HANDLE;
-    VkDevice device_ = VK_NULL_HANDLE;
-    VkQueue compute_queue_ = VK_NULL_HANDLE;
-    VkCommandPool command_pool_ = VK_NULL_HANDLE;
+    vk::Instance instance_;
+    vk::PhysicalDevice physical_device_;
+    vk::Device device_;
+    vk::Queue compute_queue_;
+    vk::CommandPool command_pool_;
     uint32_t queue_family_index_ = 0;
 
     uint32_t max_workgroup_size_x_ = 0;

@@ -107,22 +107,22 @@ bool VulkanMatMul::Compute(std::vector<Tensor const*> const& inputs,
         return false;
     }
 
-    VkDevice device = ctx.Device();
-    VkPhysicalDevice physical_device = ctx.PhysicalDevice();
-    VkCommandPool cmd_pool = ctx.CommandPool();
-    VkQueue queue = ctx.ComputeQueue();
+    auto device = ctx.Device();
+    auto physical_device = ctx.PhysicalDevice();
+    auto cmd_pool = ctx.CommandPool();
+    auto queue = ctx.ComputeQueue();
 
-    // 创建 compute pipeline（3 buffers: A, B, C; push constant: 3 × uint32）
+    // 创建 compute pipeline（3 SSBO: A, B, C; push constant: 3 × uint32）
     auto pipeline = ComputePipeline::Create(kMatmulSpirv, 3, 3 * sizeof(uint32_t));
     if (!pipeline) {
         spdlog::error("VulkanMatMul: failed to create compute pipeline");
         return false;
     }
 
-    VkDeviceSize const a_bytes = static_cast<VkDeviceSize>(mat_a_size) * sizeof(float);
-    VkDeviceSize const b_bytes = static_cast<VkDeviceSize>(mat_b_size) * sizeof(float);
-    VkDeviceSize const c_bytes = static_cast<VkDeviceSize>(mat_c_size) * sizeof(float);
-    VkDeviceSize const staging_size = std::max({a_bytes, b_bytes, c_bytes});
+    vk::DeviceSize const a_bytes = mat_a_size * sizeof(float);
+    vk::DeviceSize const b_bytes = mat_b_size * sizeof(float);
+    vk::DeviceSize const c_bytes = mat_c_size * sizeof(float);
+    vk::DeviceSize const staging_size = std::max({a_bytes, b_bytes, c_bytes});
 
     // 创建 staging buffer（复用于所有 batch 的 upload/download）
     auto staging = GpuBuffer::CreateStaging(device, physical_device, staging_size);
@@ -192,7 +192,7 @@ bool VulkanMatMul::Compute(std::vector<Tensor const*> const& inputs,
             static_cast<uint32_t>(n),
         };
 
-        std::vector<VkBuffer> buffers = {buf_a.Handle(), buf_b.Handle(), buf_c.Handle()};
+        std::vector<vk::Buffer> buffers = {buf_a.Handle(), buf_b.Handle(), buf_c.Handle()};
         if (!pipeline->Dispatch(buffers, push_data, sizeof(push_data),
                                 group_x, group_y, 1)) {
             spdlog::error("VulkanMatMul: dispatch failed");

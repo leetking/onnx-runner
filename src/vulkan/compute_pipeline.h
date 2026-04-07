@@ -1,13 +1,12 @@
 // Vulkan compute pipeline 封装。RAII 管理 shader module、descriptor layout、pipeline。
 #pragma once
 
-#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <span>
 #include <vector>
 
-#include "vulkan/vulkan.h"
+#include "vulkan/vulkan.hpp"
 
 namespace onnx_runner {
 
@@ -29,7 +28,7 @@ public:
     // push_data: push constant 数据指针，nullptr 表示不使用
     // push_size: push constant 数据大小（字节）
     // group_x/y/z: dispatch workgroup 数量
-    bool Dispatch(std::vector<VkBuffer> const& buffers,
+    bool Dispatch(std::vector<vk::Buffer> const& buffers,
                   void const* push_data, uint32_t push_size,
                   uint32_t group_x, uint32_t group_y, uint32_t group_z);
 
@@ -43,11 +42,11 @@ private:
     ComputePipeline() = default;
     void Destroy();
 
-    VkDevice device_ = VK_NULL_HANDLE;
-    VkShaderModule shader_module_ = VK_NULL_HANDLE;
-    VkDescriptorSetLayout descriptor_set_layout_ = VK_NULL_HANDLE;
-    VkPipelineLayout pipeline_layout_ = VK_NULL_HANDLE;
-    VkPipeline pipeline_ = VK_NULL_HANDLE;
+    vk::Device device_;
+    vk::ShaderModule shader_module_;
+    vk::DescriptorSetLayout descriptor_set_layout_;
+    vk::PipelineLayout pipeline_layout_;
+    vk::Pipeline pipeline_;
     uint32_t num_buffers_ = 0;
 };
 

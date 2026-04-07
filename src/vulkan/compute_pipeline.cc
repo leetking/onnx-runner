@@ -2,14 +2,23 @@
 #include "vulkan/compute_pipeline.h"
 
 #include <span>
+#include <utility>
 #include <vector>
 
 #include "spdlog/spdlog.h"
 
+#include "vulkan/command_helpers.h"
 #include "vulkan/context.h"
+#include "scope_guard.h"
+#include "vulkan/vk_formatter.h"
 
 namespace onnx_runner {
 
+// 创建计算管线
+// 1. 绑定 shader 代码 (shader module)
+// 2. 创建内存资源 descriptor set layout
+// 3. 创建 pipeline layout（push constant)
+// 4. 创建 compute pipeline（指定 shader 执行的阶段）
 std::optional<ComputePipeline> ComputePipeline::Create(std::span<uint8_t const> spirv,
                                                        uint32_t num_buffers, uint32_t push_constant_size)
 {
@@ -24,229 +33,169 @@ std::optional<ComputePipeline> ComputePipeline::Create(std::span<uint8_t const> 
         return std::nullopt;
     }
 
-    VkDevice device = ctx.Device();
+    auto device = ctx.Device();
     ComputePipeline pipe;
     pipe.device_ = device;
     pipe.num_buffers_ = num_buffers;
 
-    // Shader module
-    VkShaderModuleCreateInfo shader_ci{};
-    shader_ci.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
-    shader_ci.codeSize = spirv.size();
-    shader_ci.pCode = reinterpret_cast<uint32_t const*>(spirv.data());
+    // Shader module（shader 代码）
+    vk::ShaderModuleCreateInfo shader_ci{
+        {}, spirv.size(), reinterpret_cast<uint32_t const*>(spirv.data()),
+    };
 
-    if (vkCreateShaderModule(device, &shader_ci, nullptr, &pipe.shader_module_) != VK_SUCCESS) {
-        spdlog::error("ComputePipeline: failed to create shader module");
+    auto [shader_result, shader_module] = device.createShaderModule(shader_ci);
+    if (shader_result != vk::Result::eSuccess) {
+        spdlog::error("ComputePipeline: failed to create shader module: {}", shader_result);
         return std::nullopt;
     }
+    pipe.shader_module_ = shader_module;
 
     // Descriptor set layout: num_buffers 个 STORAGE_BUFFER binding
-    std::vector<VkDescriptorSetLayoutBinding> bindings(num_buffers);
+    // Shader 本身不持有资源，而是通过 descriptor set 间接引用这些资源（类比 file descriptor)
+    // 1. 可以有多个 set，每个 set 可以有多个 binding，所以对应到 GLSL 中的 layout(set=i, binding=j)
+    // 2. layout 编译器确定，驱动可以优化内存布局
+    // 3. set 可以复用，绑定到多个 dispatch，而不需要每次重建
+    // 4. descriptor type
+    //    - eStorageBuffer: SSBO (Shader Storage Buffer Object) 容量大，访问速度较慢
+    //    - eUniformBuffer: UBO 容量小，访问速度较快
+    //    - eStorageImage: image 可读写的图像（或者用作一般用途的 buffer)
+    //    - eSampledImage: texture  只读采样的图像
+    //    - ...
+    std::vector<vk::DescriptorSetLayoutBinding> bindings(num_buffers);
     for (uint32_t i = 0; i < num_buffers; ++i) {
         bindings[i].binding = i;
-        bindings[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-        bindings[i].descriptorCount = 1;
-        bindings[i].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+        bindings[i].descriptorType = vk::DescriptorType::eStorageBuffer;        // SSBO, GLSL: buffer { float data[]; }
+        bindings[i].descriptorCount = 1;                                        // > 1 为数组，GLSL: buffer { ... } bufs[n];
+        bindings[i].stageFlags = vk::ShaderStageFlagBits::eCompute;             // 管线的哪些阶段可以访问
         bindings[i].pImmutableSamplers = nullptr;
     }
-
-    VkDescriptorSetLayoutCreateInfo ds_layout_ci{};
-    ds_layout_ci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
-    ds_layout_ci.bindingCount = num_buffers;
-    ds_layout_ci.pBindings = bindings.data();
-
-    if (vkCreateDescriptorSetLayout(device, &ds_layout_ci, nullptr,
-                                    &pipe.descriptor_set_layout_) != VK_SUCCESS) {
-        spdlog::error("ComputePipeline: failed to create descriptor set layout");
+    vk::DescriptorSetLayoutCreateInfo ds_layout_ci{{}, bindings};
+    auto [ds_result, ds_layout] = device.createDescriptorSetLayout(ds_layout_ci);
+    if (ds_result != vk::Result::eSuccess) {
+        spdlog::error("ComputePipeline: failed to create descriptor set layout: {}", ds_result);
         return std::nullopt;
     }
+    pipe.descriptor_set_layout_ = ds_layout;
 
-    // Pipeline layout
-    VkPipelineLayoutCreateInfo layout_ci{};
-    layout_ci.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
-    layout_ci.setLayoutCount = 1;
-    layout_ci.pSetLayouts = &pipe.descriptor_set_layout_;
-
-    VkPushConstantRange push_range{};
+    // Pipeline layout：类似 shader 的函数签名
+    // push constant 直接嵌入 command buffer 中的常量，类比指令中的立即数 immediate operand，
+    // 容量小（>= 128B，通常 256B），速度极快，无需分配显存
+    vk::PipelineLayoutCreateInfo layout_ci{{}, pipe.descriptor_set_layout_};
+    vk::PushConstantRange push_range{vk::ShaderStageFlagBits::eCompute, 0, push_constant_size}; // stage, offset, size
     if (push_constant_size > 0) {
-        push_range.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
-        push_range.offset = 0;
-        push_range.size = push_constant_size;
         layout_ci.pushConstantRangeCount = 1;
         layout_ci.pPushConstantRanges = &push_range;
     }
-
-    if (vkCreatePipelineLayout(device, &layout_ci, nullptr,
-                               &pipe.pipeline_layout_) != VK_SUCCESS) {
-        spdlog::error("ComputePipeline: failed to create pipeline layout");
+    auto [layout_result, pipeline_layout] = device.createPipelineLayout(layout_ci);
+    if (layout_result != vk::Result::eSuccess) {
+        spdlog::error("ComputePipeline: failed to create pipeline layout: {}", layout_result);
         return std::nullopt;
     }
+    pipe.pipeline_layout_ = pipeline_layout;
 
-    // Compute pipeline
-    VkComputePipelineCreateInfo pipeline_ci{};
-    pipeline_ci.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;
-    pipeline_ci.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
-    pipeline_ci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
-    pipeline_ci.stage.module = pipe.shader_module_;
-    pipeline_ci.stage.pName = "main";
-    pipeline_ci.layout = pipe.pipeline_layout_;
-
-    if (vkCreateComputePipelines(device, VK_NULL_HANDLE, 1, &pipeline_ci,
-                                 nullptr, &pipe.pipeline_) != VK_SUCCESS) {
-        spdlog::error("ComputePipeline: failed to create compute pipeline");
+    // 创建：Compute pipeline（指定 shader 执行的阶段，计算管线就一个阶段）
+    vk::PipelineShaderStageCreateInfo stage_ci{
+        {},
+        vk::ShaderStageFlagBits::eCompute,      // 执行阶段
+        pipe.shader_module_,                    // shader module（“执行的代码”）
+        "main",                                 // 入口函数
+    };
+    // pipeline layout 是 pipeline 接口的一部分，所以创建 pipeline 需要引用它
+    vk::ComputePipelineCreateInfo pipeline_ci{{}, stage_ci, pipe.pipeline_layout_};     
+    // createComputePipelines 支持批量创建管线，pipeline_ci 位置接受 ArrayProxy，所以返回 Array
+    auto [pipe_result, pipelines] = device.createComputePipelines(nullptr, pipeline_ci);
+    if (pipe_result != vk::Result::eSuccess || pipelines.size() == 0) {
+        spdlog::error("ComputePipeline: failed to create compute pipeline: {}, pipelines.size {}", pipe_result, pipelines.size());
         return std::nullopt;
     }
+    pipe.pipeline_ = pipelines[0];
 
     return pipe;
 }
 
-bool ComputePipeline::Dispatch(std::vector<VkBuffer> const& buffers,
+bool ComputePipeline::Dispatch(std::vector<vk::Buffer> const& buffers,
                                void const* push_data, uint32_t push_size,
                                uint32_t group_x, uint32_t group_y, uint32_t group_z)
 {
     auto& ctx = VulkanContext::Instance();
-    VkDevice device = ctx.Device();
+    auto device = ctx.Device();
 
     // 一次性 descriptor pool
-    VkDescriptorPoolSize pool_size{};
-    pool_size.type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-    pool_size.descriptorCount = num_buffers_;
+    vk::DescriptorPoolSize pool_size{vk::DescriptorType::eStorageBuffer, num_buffers_};
 
-    VkDescriptorPoolCreateInfo pool_ci{};
-    pool_ci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
-    pool_ci.maxSets = 1;
-    pool_ci.poolSizeCount = 1;
-    pool_ci.pPoolSizes = &pool_size;
+    vk::DescriptorPoolCreateInfo pool_ci{{}, 1, pool_size};
 
-    VkDescriptorPool desc_pool = VK_NULL_HANDLE;
-    if (vkCreateDescriptorPool(device, &pool_ci, nullptr, &desc_pool) != VK_SUCCESS) {
-        spdlog::error("ComputePipeline::Dispatch: failed to create descriptor pool");
+    auto [pool_result, desc_pool] = device.createDescriptorPool(pool_ci);
+    if (pool_result != vk::Result::eSuccess) {
+        spdlog::error("ComputePipeline::Dispatch: failed to create descriptor pool: {}",
+                      pool_result);
         return false;
     }
+    // descriptor pool 销毁时自动释放其中所有 descriptor set，无需单独 free
+    auto cleanup_pool = ScopeGuard([&] { device.destroyDescriptorPool(desc_pool); });
 
     // 分配 descriptor set
-    VkDescriptorSetAllocateInfo ds_alloc{};
-    ds_alloc.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
-    ds_alloc.descriptorPool = desc_pool;
-    ds_alloc.descriptorSetCount = 1;
-    ds_alloc.pSetLayouts = &descriptor_set_layout_;
+    vk::DescriptorSetAllocateInfo ds_alloc{desc_pool, descriptor_set_layout_};
 
-    VkDescriptorSet desc_set = VK_NULL_HANDLE;
-    if (vkAllocateDescriptorSets(device, &ds_alloc, &desc_set) != VK_SUCCESS) {
-        spdlog::error("ComputePipeline::Dispatch: failed to allocate descriptor set");
-        vkDestroyDescriptorPool(device, desc_pool, nullptr);
+    auto [ds_result, desc_sets] = device.allocateDescriptorSets(ds_alloc);
+    if (ds_result != vk::Result::eSuccess) {
+        spdlog::error("ComputePipeline::Dispatch: failed to allocate descriptor set: {}",
+                      ds_result);
         return false;
     }
+    auto desc_set = desc_sets[0];
 
     // 更新 descriptor writes
-    std::vector<VkDescriptorBufferInfo> buf_infos(num_buffers_);
-    std::vector<VkWriteDescriptorSet> writes(num_buffers_);
+    std::vector<vk::DescriptorBufferInfo> buf_infos(num_buffers_);
+    std::vector<vk::WriteDescriptorSet> writes(num_buffers_);
     for (uint32_t i = 0; i < num_buffers_; ++i) {
-        buf_infos[i].buffer = buffers[i];
-        buf_infos[i].offset = 0;
-        buf_infos[i].range = VK_WHOLE_SIZE;
+        buf_infos[i] = vk::DescriptorBufferInfo{buffers[i], 0, VK_WHOLE_SIZE};
 
-        writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-        writes[i].pNext = nullptr;
         writes[i].dstSet = desc_set;
         writes[i].dstBinding = i;
         writes[i].dstArrayElement = 0;
         writes[i].descriptorCount = 1;
-        writes[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        writes[i].descriptorType = vk::DescriptorType::eStorageBuffer;
         writes[i].pBufferInfo = &buf_infos[i];
-        writes[i].pImageInfo = nullptr;
-        writes[i].pTexelBufferView = nullptr;
     }
-    vkUpdateDescriptorSets(device, num_buffers_, writes.data(), 0, nullptr);
+    device.updateDescriptorSets(writes, {});
 
-    // Command buffer
-    VkCommandPool cmd_pool = ctx.CommandPool();
+    // 录制并提交 compute dispatch
+    auto cmd_pool = ctx.CommandPool();
+    return SubmitOneTimeCommands(device, cmd_pool, ctx.ComputeQueue(),
+        [&](vk::CommandBuffer cmd) {
+            cmd.bindPipeline(vk::PipelineBindPoint::eCompute, pipeline_);
+            cmd.bindDescriptorSets(vk::PipelineBindPoint::eCompute, pipeline_layout_, 0, desc_set, {});
 
-    VkCommandBufferAllocateInfo cmd_alloc{};
-    cmd_alloc.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
-    cmd_alloc.commandPool = cmd_pool;
-    cmd_alloc.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
-    cmd_alloc.commandBufferCount = 1;
+            if (push_data && push_size > 0) {
+                cmd.pushConstants(pipeline_layout_, vk::ShaderStageFlagBits::eCompute,
+                                  0, push_size, push_data);
+            }
 
-    VkCommandBuffer cmd = VK_NULL_HANDLE;
-    if (vkAllocateCommandBuffers(device, &cmd_alloc, &cmd) != VK_SUCCESS) {
-        spdlog::error("ComputePipeline::Dispatch: failed to allocate command buffer");
-        vkDestroyDescriptorPool(device, desc_pool, nullptr);
-        return false;
-    }
-
-    VkCommandBufferBeginInfo begin_info{};
-    begin_info.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
-    begin_info.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-    vkBeginCommandBuffer(cmd, &begin_info);
-
-    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline_);
-    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline_layout_,
-                            0, 1, &desc_set, 0, nullptr);
-
-    if (push_data && push_size > 0) {
-        vkCmdPushConstants(cmd, pipeline_layout_, VK_SHADER_STAGE_COMPUTE_BIT,
-                           0, push_size, push_data);
-    }
-
-    vkCmdDispatch(cmd, group_x, group_y, group_z);
-
-    vkEndCommandBuffer(cmd);
-
-    // Submit + fence wait
-    VkFenceCreateInfo fence_ci{};
-    fence_ci.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
-    VkFence fence = VK_NULL_HANDLE;
-    vkCreateFence(device, &fence_ci, nullptr, &fence);
-
-    VkSubmitInfo submit_info{};
-    submit_info.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
-    submit_info.commandBufferCount = 1;
-    submit_info.pCommandBuffers = &cmd;
-
-    vkQueueSubmit(ctx.ComputeQueue(), 1, &submit_info, fence);
-    vkWaitForFences(device, 1, &fence, VK_TRUE, UINT64_MAX);
-
-    // 清理临时资源
-    vkDestroyFence(device, fence, nullptr);
-    vkFreeCommandBuffers(device, cmd_pool, 1, &cmd);
-    vkDestroyDescriptorPool(device, desc_pool, nullptr);
-
-    return true;
+            cmd.dispatch(group_x, group_y, group_z);
+        });
 }
 
 ComputePipeline::ComputePipeline(ComputePipeline&& other) noexcept
-    : device_(other.device_)
-    , shader_module_(other.shader_module_)
-    , descriptor_set_layout_(other.descriptor_set_layout_)
-    , pipeline_layout_(other.pipeline_layout_)
-    , pipeline_(other.pipeline_)
-    , num_buffers_(other.num_buffers_)
+    : device_(std::exchange(other.device_, nullptr))
+    , shader_module_(std::exchange(other.shader_module_, nullptr))
+    , descriptor_set_layout_(std::exchange(other.descriptor_set_layout_, nullptr))
+    , pipeline_layout_(std::exchange(other.pipeline_layout_, nullptr))
+    , pipeline_(std::exchange(other.pipeline_, nullptr))
+    , num_buffers_(std::exchange(other.num_buffers_, 0))
 {
-    other.device_ = VK_NULL_HANDLE;
-    other.shader_module_ = VK_NULL_HANDLE;
-    other.descriptor_set_layout_ = VK_NULL_HANDLE;
-    other.pipeline_layout_ = VK_NULL_HANDLE;
-    other.pipeline_ = VK_NULL_HANDLE;
-    other.num_buffers_ = 0;
 }
 
 ComputePipeline& ComputePipeline::operator=(ComputePipeline&& other) noexcept
 {
     if (this != &other) {
         Destroy();
-        device_ = other.device_;
-        shader_module_ = other.shader_module_;
-        descriptor_set_layout_ = other.descriptor_set_layout_;
-        pipeline_layout_ = other.pipeline_layout_;
-        pipeline_ = other.pipeline_;
-        num_buffers_ = other.num_buffers_;
-        other.device_ = VK_NULL_HANDLE;
-        other.shader_module_ = VK_NULL_HANDLE;
-        other.descriptor_set_layout_ = VK_NULL_HANDLE;
-        other.pipeline_layout_ = VK_NULL_HANDLE;
-        other.pipeline_ = VK_NULL_HANDLE;
-        other.num_buffers_ = 0;
+        device_ = std::exchange(other.device_, nullptr);
+        shader_module_ = std::exchange(other.shader_module_, nullptr);
+        descriptor_set_layout_ = std::exchange(other.descriptor_set_layout_, nullptr);
+        pipeline_layout_ = std::exchange(other.pipeline_layout_, nullptr);
+        pipeline_ = std::exchange(other.pipeline_, nullptr);
+        num_buffers_ = std::exchange(other.num_buffers_, 0);
     }
     return *this;
 }
@@ -258,20 +207,14 @@ ComputePipeline::~ComputePipeline()
 
 void ComputePipeline::Destroy()
 {
-    if (device_ == VK_NULL_HANDLE) return;
+    if (!device_) return;
 
-    if (pipeline_ != VK_NULL_HANDLE) {
-        vkDestroyPipeline(device_, pipeline_, nullptr);
-    }
-    if (pipeline_layout_ != VK_NULL_HANDLE) {
-        vkDestroyPipelineLayout(device_, pipeline_layout_, nullptr);
-    }
-    if (descriptor_set_layout_ != VK_NULL_HANDLE) {
-        vkDestroyDescriptorSetLayout(device_, descriptor_set_layout_, nullptr);
-    }
-    if (shader_module_ != VK_NULL_HANDLE) {
-        vkDestroyShaderModule(device_, shader_module_, nullptr);
-    }
+    if (pipeline_) device_.destroyPipeline(pipeline_);
+    if (pipeline_layout_) device_.destroyPipelineLayout(pipeline_layout_);
+    if (descriptor_set_layout_) device_.destroyDescriptorSetLayout(descriptor_set_layout_);
+    if (shader_module_) device_.destroyShaderModule(shader_module_);
+
+    device_ = nullptr;
 }
 
 }  // namespace onnx_runner

@@ -110,6 +110,13 @@ package("vulkan-loader")
             table.insert(configs, "-DBUILD_WSI_XCB_SUPPORT=" .. (package:config("xcb") and "ON" or "OFF"))
             table.insert(configs, "-DBUILD_WSI_XLIB_SUPPORT=" .. (package:config("xlib") and "ON" or "OFF"))
         end
+        -- macOS: 将 Homebrew 的 etc 加入 ICD 搜索路径，使 loader 能发现 MoltenVK
+        if package:is_plat("macosx") then
+            local brew_prefix = try { function() return os.iorunv("brew", {"--prefix"}):trim() end }
+            if brew_prefix then
+                table.insert(configs, "-DFALLBACK_CONFIG_DIRS=" .. path.join(brew_prefix, "etc") .. ":/etc/xdg")
+            end
+        end
         local vulkan_headers = package:dep("vulkan-headers")
         table.insert(configs, "-DVULKAN_HEADERS_INSTALL_DIR=" .. vulkan_headers:installdir())
         cmake.install(package, configs, opt)
