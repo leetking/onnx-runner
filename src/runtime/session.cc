@@ -29,7 +29,7 @@ bool Session::Build(Graph const& graph, Session& session)
         session.tensors_[name] = std::move(*tensor);
     }
 
-    spdlog::info("Session: loaded {} initializers", graph.Initializers().size());
+    spdlog::debug("Session: loaded {} initializers", graph.Initializers().size());
     return true;
 }
 
@@ -39,21 +39,17 @@ bool Session::SetInput(std::string const& name, Tensor tensor)
     return true;
 }
 
-bool Session::Run(std::string_view backend)
+bool Session::Run(std::string_view backend, std::vector<OpTiming>* timings)
 {
     using Clock = std::chrono::steady_clock;
 
     auto const& nodes = graph_->Nodes();
     auto const& registry = OpRegistry::Instance();
 
-    struct OpTiming {
-        int index;
-        std::string op_type;
-        std::string name;
-        double elapsed_ms;
-    };
-    std::vector<OpTiming> timings;
-    timings.reserve(graph_->TopoOrder().size());
+    std::vector<OpTiming> local_timings;
+    auto& dest = timings ? *timings : local_timings;
+    dest.clear();
+    dest.reserve(graph_->TopoOrder().size());
 
     for (int idx : graph_->TopoOrder()) {
         auto const& node = nodes[idx];
@@ -100,7 +96,7 @@ bool Session::Run(std::string_view backend)
         auto t1 = Clock::now();
         double elapsed_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
 
-        timings.push_back({node.index, node.op_type, node.name, elapsed_ms});
+        dest.push_back({node.index, node.op_type, node.name, elapsed_ms});
 
         std::string msg = fmt::format("  [OK]   [{}] {} ({}) {:.3f}ms",
                                       node.index, node.op_type, node.name, elapsed_ms);
@@ -110,24 +106,24 @@ bool Session::Run(std::string_view backend)
                 msg += fmt::format(" → {}", it->second);
             }
         }
-        spdlog::info("{}", msg);
+        spdlog::trace("{}", msg);
     }
 
     // 打印耗时排名
-    if (!timings.empty()) {
+    if (!dest.empty()) {
         double total_ms = std::accumulate(
-            timings.begin(), timings.end(), 0.0,
+            dest.begin(), dest.end(), 0.0,
             [](double sum, OpTiming const& t) { return sum + t.elapsed_ms; });
 
-        std::sort(timings.begin(), timings.end(),
+        std::sort(dest.begin(), dest.end(),
                   [](OpTiming const& a, OpTiming const& b) { return a.elapsed_ms > b.elapsed_ms; });
 
-        spdlog::info("=== Op Timing (top 10, total {:.3f}ms) ===", total_ms);
+        spdlog::debug("=== Op Timing (top 10, total {:.3f}ms) ===", total_ms);
         int shown = 0;
-        for (auto const& t : timings) {
+        for (auto const& t : dest) {
             if (shown >= 10) break;
             double pct = total_ms > 0 ? t.elapsed_ms / total_ms * 100.0 : 0.0;
-            spdlog::info("  [{:2d}] {:>12} {:>8.3f}ms {:5.1f}%  {}",
+            spdlog::debug("  [{:2d}] {:>12} {:>8.3f}ms {:5.1f}%  {}",
                          t.index, t.op_type, t.elapsed_ms, pct, t.name);
             ++shown;
         }
@@ -141,6 +137,18 @@ Tensor const* Session::GetOutput(std::string const& name) const
     auto it = tensors_.find(name);
     if (it == tensors_.end()) return nullptr;
     return &it->second;
+}
+
+void Session::Reset()
+{
+    auto const& inits = graph_->Initializers();
+    for (auto it = tensors_.begin(); it != tensors_.end(); ) {
+        if (inits.contains(it->first)) {
+            ++it;
+        } else {
+            it = tensors_.erase(it);
+        }
+    }
 }
 
 }  // namespace onnx_runner

@@ -1,0 +1,439 @@
+#!/usr/bin/env python3
+"""LLM 推理脚本：通过 onnx-runner serve 模式进行文本生成。
+
+用法:
+    # 文本生成
+    python3 scripts/llm_serve.py generate -t "Once upon a time"
+
+    # 交互模式
+    python3 scripts/llm_serve.py generate
+
+    # 数值对比验证（onnx-runner vs onnx reference）
+    python3 scripts/llm_serve.py verify -t "Hello, how are you?"
+
+    # 性能对比
+    python3 scripts/llm_serve.py bench -t "Hello" -n 5
+
+    # 显示 onnx-runner 日志
+    python3 scripts/llm_serve.py generate -t "Hello" -v
+
+    # 日志写入文件
+    python3 scripts/llm_serve.py generate -t "Hello" --log /tmp/serve.log
+"""
+
+import atexit
+import os
+import subprocess
+import sys
+import time
+from optparse import OptionParser
+
+import numpy as np
+import tiktoken
+
+import onnx
+from onnx import numpy_helper, reference
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import serve_pb2
+
+# ---------------------------------------------------------------------------
+# 默认路径
+# ---------------------------------------------------------------------------
+
+_PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+_DEFAULT_MODEL = os.environ.get(
+    "ONNX_RUNNER_MODEL",
+    os.path.join(_PROJECT_ROOT, "models/gpt2/gpt2-lm-head-10.onnx"),
+)
+_DEFAULT_RUNNER = os.environ.get(
+    "ONNX_RUNNER_BIN",
+    os.path.join(_PROJECT_ROOT, "build/linux/x86_64/debug/onnx-runner"),
+)
+
+_GPT2_EOS = 50256
+
+
+# ---------------------------------------------------------------------------
+# Tokenizer
+# ---------------------------------------------------------------------------
+
+def get_tokenizer():
+    return tiktoken.get_encoding("gpt2")
+
+
+# ---------------------------------------------------------------------------
+# 构造 / 解析 ServeRequest / ServeResponse
+# ---------------------------------------------------------------------------
+
+def make_serve_request(token_ids):
+    """将 token_ids (list[int]) 打包为 ServeRequest 二进制。"""
+    tp = onnx.TensorProto()
+    tp.name = "input1"
+    tp.dims.extend([1, 1, len(token_ids)])
+    tp.data_type = onnx.TensorProto.INT64
+    tp.int64_data.extend(token_ids)
+    req = serve_pb2.ServeRequest()
+    req.inputs.append(tp)
+    return req.SerializeToString()
+
+
+def parse_serve_response(data):
+    """解析 ServeResponse, 返回 {name: np.ndarray} 字典。"""
+    resp = serve_pb2.ServeResponse()
+    resp.ParseFromString(data)
+    return {tp.name: numpy_helper.to_array(tp) for tp in resp.outputs}
+
+
+# ---------------------------------------------------------------------------
+# onnx-runner serve 长连接
+# ---------------------------------------------------------------------------
+
+class ServeConnection:
+    """管理 onnx-runner --serve 常驻进程的长连接。
+
+    协议：stdin/stdout 上 length-prefixed framing。
+      请求：写 "<length>\\n<payload>"
+      响应：读 "<length>\\n<payload>"
+    """
+
+    def __init__(self, model_path, verbose=0, log_file=None):
+        cmd = [_DEFAULT_RUNNER, "--model", model_path, "--serve"]
+        for _ in range(verbose):
+            cmd.append("-v")
+        if log_file:
+            cmd.extend(["--log", log_file])
+
+        # 日志去向：有 --log 时静默，有 -v 时直通终端，否则丢弃
+        if log_file:
+            stderr_dest = subprocess.DEVNULL
+        elif verbose > 0:
+            stderr_dest = sys.stderr
+        else:
+            stderr_dest = subprocess.DEVNULL
+
+        self.proc = subprocess.Popen(
+            cmd,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=stderr_dest,
+        )
+
+    def infer(self, token_ids):
+        """发送一次推理请求，返回 logits ndarray。"""
+        payload = make_serve_request(token_ids)
+
+        header = f"{len(payload)}\n".encode("ascii")
+        self.proc.stdin.write(header + payload)
+        self.proc.stdin.flush()
+
+        length_line = self.proc.stdout.readline()
+        if not length_line:
+            raise RuntimeError("serve process closed stdout unexpectedly")
+        payload_len = int(length_line.strip())
+
+        response_bytes = self.proc.stdout.read(payload_len)
+        if len(response_bytes) != payload_len:
+            raise RuntimeError(
+                f"expected {payload_len} bytes, got {len(response_bytes)}"
+            )
+
+        outputs = parse_serve_response(response_bytes)
+        return outputs["output1"]
+
+    def close(self):
+        """发送 length=0 终止信号，等待进程退出。"""
+        try:
+            if self.proc.stdin and not self.proc.stdin.closed:
+                self.proc.stdin.write(b"0\n")
+                self.proc.stdin.flush()
+                self.proc.stdin.close()
+        except BrokenPipeError:
+            pass
+        self.proc.wait(timeout=10)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        self.close()
+
+
+_CONNECTIONS = {}
+
+
+def run_serve(model_path, token_ids, verbose=0, log_file=None):
+    """通过长连接调用 onnx-runner --serve 进行一次前向推理。"""
+    if model_path not in _CONNECTIONS:
+        _CONNECTIONS[model_path] = ServeConnection(
+            model_path, verbose=verbose, log_file=log_file,
+        )
+    return _CONNECTIONS[model_path].infer(token_ids)
+
+
+def close_all_connections():
+    for conn in _CONNECTIONS.values():
+        conn.close()
+    _CONNECTIONS.clear()
+
+
+atexit.register(close_all_connections)
+
+
+# ---------------------------------------------------------------------------
+# onnx reference 推理
+# ---------------------------------------------------------------------------
+
+def load_reference_session(model_path):
+    model = onnx.load(model_path)
+    return reference.ReferenceEvaluator(model)
+
+
+def run_reference(session, token_ids):
+    arr = np.array(token_ids, dtype=np.int64).reshape(1, 1, len(token_ids))
+    outputs = session.run(None, {"input1": arr})
+    return outputs[0]
+
+
+# ---------------------------------------------------------------------------
+# 子命令: verify
+# ---------------------------------------------------------------------------
+
+def cmd_verify(opts):
+    enc = get_tokenizer()
+    text = opts.text or "Hello, how are you?"
+    token_ids = enc.encode(text)
+
+    print(f"Input: {text!r}  tokens={token_ids}")
+
+    t0 = time.monotonic()
+    logits_serve = run_serve(opts.model, token_ids,
+                             verbose=opts.verbose, log_file=opts.log_file)
+    t_serve = time.monotonic() - t0
+
+    t0 = time.monotonic()
+    ref_session = load_reference_session(opts.model)
+    logits_ref = run_reference(ref_session, token_ids)
+    t_ref = time.monotonic() - t0
+
+    last_serve = logits_serve[0, 0, -1, :]
+    last_ref = logits_ref[0, 0, -1, :]
+    diff = np.abs(last_serve - last_ref)
+
+    top5_serve = np.argsort(last_serve)[::-1][:5]
+    top5_ref = np.argsort(last_ref)[::-1][:5]
+    match = (top5_serve == top5_ref).all()
+
+    print(f"  serve:     {t_serve:.3f}s  shape={logits_serve.shape}")
+    print(f"  reference: {t_ref:.3f}s  shape={logits_ref.shape}")
+    print(f"  max diff:  {diff.max():.2e}  mean diff: {diff.mean():.2e}")
+    print(f"  top-5 match: {'YES' if match else 'NO'}")
+
+    if opts.verbose:
+        print()
+        for label, top5, logits in [("serve", top5_serve, last_serve),
+                                     ("reference", top5_ref, last_ref)]:
+            print(f"  Top-5 ({label}):")
+            for i, idx in enumerate(top5):
+                token_text = enc.decode_bytes([idx]).decode("utf-8", errors="replace")
+                print(f"    {i+1}. [{idx}] {token_text!r:>15s}  logit={logits[idx]:.4f}")
+
+        if logits_serve.shape == logits_ref.shape:
+            full_diff = np.abs(logits_serve - logits_ref)
+            print(f"\n  Full tensor: max={full_diff.max():.2e}  mean={full_diff.mean():.2e}")
+
+
+# ---------------------------------------------------------------------------
+# 子命令: generate
+# ---------------------------------------------------------------------------
+
+def greedy_next_token(logits_last):
+    return int(np.argmax(logits_last))
+
+
+def top_k_sample(logits_last, k=40, temperature=1.0):
+    top_indices = np.argsort(logits_last)[::-1][:k]
+    top_logits = logits_last[top_indices] / temperature
+    top_logits -= top_logits.max()
+    probs = np.exp(top_logits) / np.exp(top_logits).sum()
+    return int(np.random.choice(top_indices, p=probs))
+
+
+def _flush_utf8(buf):
+    """尝试将 buf 中可解码的完整 UTF-8 前缀输出，返回剩余不完整字节。"""
+    text = buf.decode("utf-8", errors="ignore")
+    if not text:
+        return buf
+    consumed = len(text.encode("utf-8"))
+    print(text, end="", flush=True)
+    return buf[consumed:]
+
+
+def generate_one(opts, token_ids, use_reference=False, ref_session=None):
+    """执行一次完整的文本生成，返回最终 token 列表。"""
+    enc = get_tokenizer()
+    print(enc.decode(token_ids), end="", flush=True)
+
+    byte_buf = b""
+    generated = 0
+    t_start = time.monotonic()
+
+    for _ in range(opts.max_length):
+        if use_reference:
+            logits = run_reference(ref_session, token_ids)
+        else:
+            logits = run_serve(opts.model, token_ids,
+                               verbose=opts.verbose, log_file=opts.log_file)
+
+        last_logits = logits[0, 0, -1, :]
+
+        if opts.sampling == "greedy":
+            next_token = greedy_next_token(last_logits)
+        else:
+            next_token = top_k_sample(last_logits, k=opts.top_k, temperature=opts.temperature)
+
+        if next_token == _GPT2_EOS:
+            break
+
+        token_ids = token_ids + [next_token]
+        generated += 1
+        byte_buf += enc.decode_bytes([next_token])
+        byte_buf = _flush_utf8(byte_buf)
+
+    if byte_buf:
+        print(byte_buf.decode("utf-8", errors="replace"), end="", flush=True)
+    print()
+
+    elapsed = time.monotonic() - t_start
+    if generated > 0:
+        tok_per_sec = generated / elapsed
+        ms_per_tok = elapsed / generated * 1000
+        print(f"[{generated} tokens, {elapsed:.2f}s, {tok_per_sec:.2f} tok/s, {ms_per_tok:.1f} ms/tok]")
+
+    return token_ids
+
+
+def cmd_generate(opts):
+    enc = get_tokenizer()
+
+    use_reference = opts.backend == "reference"
+    ref_session = None
+    if use_reference:
+        print("Loading onnx reference model...")
+        ref_session = load_reference_session(opts.model)
+        print("Ready.\n")
+
+    if opts.text:
+        token_ids = enc.encode(opts.text)
+        generate_one(opts, token_ids, use_reference, ref_session)
+    else:
+        print("Interactive mode (Ctrl+D to exit)")
+        print("=" * 40)
+        while True:
+            try:
+                text = input("\n> ")
+            except (EOFError, KeyboardInterrupt):
+                print()
+                break
+            if not text.strip():
+                continue
+            token_ids = enc.encode(text)
+            generate_one(opts, token_ids, use_reference, ref_session)
+
+
+# ---------------------------------------------------------------------------
+# 子命令: bench
+# ---------------------------------------------------------------------------
+
+def cmd_bench(opts):
+    enc = get_tokenizer()
+    text = opts.text or "Hello"
+    token_ids = enc.encode(text)
+
+    print(f"Input: {text!r}  tokens={token_ids}  rounds={opts.rounds}")
+
+    times_serve = []
+    for i in range(opts.rounds):
+        t0 = time.monotonic()
+        run_serve(opts.model, token_ids,
+                  verbose=opts.verbose, log_file=opts.log_file)
+        elapsed = time.monotonic() - t0
+        times_serve.append(elapsed)
+
+    ref_session = load_reference_session(opts.model)
+    times_ref = []
+    for i in range(opts.rounds):
+        t0 = time.monotonic()
+        run_reference(ref_session, token_ids)
+        elapsed = time.monotonic() - t0
+        times_ref.append(elapsed)
+
+    print(f"  serve:     mean={np.mean(times_serve):.3f}s  min={np.min(times_serve):.3f}s  max={np.max(times_serve):.3f}s")
+    print(f"  reference: mean={np.mean(times_ref):.3f}s  min={np.min(times_ref):.3f}s  max={np.max(times_ref):.3f}s")
+
+
+# ---------------------------------------------------------------------------
+# CLI
+# ---------------------------------------------------------------------------
+
+_COMMANDS = {
+    "verify": (cmd_verify, "数值对比验证 serve vs reference"),
+    "generate": (cmd_generate, "自回归文本生成"),
+    "bench": (cmd_bench, "性能对比 serve vs reference"),
+}
+
+
+def make_parser():
+    usage = (
+        "%prog <command> [options]\n\n"
+        "Commands:\n"
+        "  verify     数值对比验证 serve vs reference\n"
+        "  generate   自回归文本生成（无 -t 时进入交互模式）\n"
+        "  bench      性能对比 serve vs reference"
+    )
+    parser = OptionParser(usage=usage)
+
+    parser.add_option("-m", "--model", default=_DEFAULT_MODEL,
+                      help="ONNX 模型路径 [default: %default]")
+    parser.add_option("-t", "--text", default=None,
+                      help="输入文本")
+    parser.add_option("-v", "--verbose", action="count", default=0,
+                      help="显示 onnx-runner 日志（-v=info, -vv=debug, -vvv=trace）")
+    parser.add_option("--log", dest="log_file", default=None,
+                      help="onnx-runner 日志写入文件（不输出到终端）")
+
+    # generate
+    parser.add_option("-l", "--max-length", type="int", default=50, dest="max_length",
+                      help="最大生成 token 数 [default: %default]")
+    parser.add_option("-b", "--backend", default="serve",
+                      help="推理后端: serve | reference [default: %default]")
+    parser.add_option("-s", "--sampling", default="top_k",
+                      help="采样策略: greedy | top_k [default: %default]")
+    parser.add_option("-k", "--top-k", type="int", default=10, dest="top_k",
+                      help="top-k 采样的 k 值 [default: %default]")
+    parser.add_option("--temperature", type="float", default=1.0,
+                      help="采样温度 [default: %default]")
+
+    # bench
+    parser.add_option("-n", "--rounds", type="int", default=5,
+                      help="benchmark 轮数 [default: %default]")
+
+    return parser
+
+
+def main():
+    parser = make_parser()
+    opts, args = parser.parse_args()
+
+    if not args:
+        parser.error("missing command: verify | generate | bench")
+    command = args[0]
+    if command not in _COMMANDS:
+        parser.error(f"unknown command: {command!r} (choose from: {', '.join(_COMMANDS)})")
+
+    handler, _ = _COMMANDS[command]
+    handler(opts)
+
+
+if __name__ == "__main__":
+    main()

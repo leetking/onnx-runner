@@ -36,6 +36,9 @@ size_t DataTypeSize(DataType dtype);
 // 返回给定数据类型的可读名称。
 std::string_view DataTypeName(DataType dtype);
 
+// 从名称字符串解析数据类型，不识别时返回 kUndefined。
+DataType DataTypeFromName(std::string_view name);
+
 // Shape 就是 vector<int64_t>，free function 足够。
 using Shape = std::vector<int64_t>;
 

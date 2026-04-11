@@ -42,6 +42,18 @@ std::string_view DataTypeName(DataType dtype)
     }
 }
 
+DataType DataTypeFromName(std::string_view name)
+{
+    if (name == "float32" || name == "float") return DataType::kFloat32;
+    if (name == "float64" || name == "double") return DataType::kDouble;
+    if (name == "int64")   return DataType::kInt64;
+    if (name == "int32")   return DataType::kInt32;
+    if (name == "int8")    return DataType::kInt8;
+    if (name == "uint8")   return DataType::kUint8;
+    if (name == "bool")    return DataType::kBool;
+    return DataType::kUndefined;
+}
+
 // ---------------------------------------------------------------------------
 // Shape 工具函数
 // ---------------------------------------------------------------------------
