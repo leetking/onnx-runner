@@ -23,30 +23,11 @@
 #include "spdlog/spdlog.h"
 
 #include "onnx/graph.h"
+#include "ops/cpu/compute_helpers.h"
 #include "ops/op_registry.h"
 #include "tensor/tensor.h"
 
 namespace onnx_runner {
-
-namespace {
-
-// 纯计算 2D 矩阵乘: C[m,n] += A[m,k] * B[k,n]
-// 调用前 C 必须已零初始化。i-k-j 循环序优化 B 的行扫描 cache 命中。
-void Gemm2DKernel(float const* a, float const* b, float* c,
-                  int64_t m, int64_t k, int64_t n)
-{
-    for (int64_t i = 0; i < m; ++i) {
-        for (int64_t p = 0; p < k; ++p) {
-            float t = a[i * k + p];
-            #pragma omp simd
-            for (int64_t j = 0; j < n; ++j) {
-                c[i * n + j] += t * b[p * n + j];
-            }
-        }
-    }
-}
-
-}  // namespace
 
 bool MatMul::Compute(std::vector<Tensor const*> const& inputs,
                      std::vector<Tensor*> const& outputs,
@@ -123,46 +104,95 @@ bool MatMul::Compute(std::vector<Tensor const*> const& inputs,
     int64_t const mat_c_size = m * n;
 
     int64_t const batch_count = ShapeNumElements(out_batch);
-    int const batch_rank = static_cast<int>(out_batch.size());
 
     auto a_batch_strides = ComputeStrides(a_batch);
     auto b_batch_strides = ComputeStrides(b_batch);
     auto out_batch_strides = ComputeStrides(out_batch);
 
-    // 将 batch 和 m 展平为二维并行空间，兼顾 batch 并行和行级并行
-    #pragma omp parallel for collapse(2) if(batch_count * m * k * n > 10000)
+    // 预计算每个 batch 的 A、B 偏移（处理 broadcast）
+    std::vector<int64_t> a_offsets(batch_count);
+    std::vector<int64_t> b_offsets(batch_count);
+    int const a_batch_rank = static_cast<int>(a_batch.size());
+    int const b_batch_rank = static_cast<int>(b_batch.size());
+    int const batch_rank = static_cast<int>(out_batch.size());
+    int const a_boff = batch_rank - a_batch_rank;
+    int const b_boff = batch_rank - b_batch_rank;
     for (int64_t batch = 0; batch < batch_count; ++batch) {
-        for (int64_t row = 0; row < m; ++row) {
-            // 展开 batch flat index 为 batch 坐标，broadcast 到 A、B
-            int64_t a_offset = 0;
-            int64_t b_offset = 0;
-            int64_t rem = batch;
+        int64_t a_offset = 0;
+        int64_t b_offset = 0;
+        int64_t rem = batch;
 
-            int const a_batch_rank = static_cast<int>(a_batch.size());
-            int const b_batch_rank = static_cast<int>(b_batch.size());
-            int const a_boff = batch_rank - a_batch_rank;
-            int const b_boff = batch_rank - b_batch_rank;
+        for (int d = 0; d < batch_rank; ++d) {
+            int64_t coord = rem / out_batch_strides[d];
+            rem -= coord * out_batch_strides[d];
 
-            for (int d = 0; d < batch_rank; ++d) {
-                int64_t coord = rem / out_batch_strides[d];
-                rem -= coord * out_batch_strides[d];
+            int const ad = d - a_boff;
+            if (ad >= 0) {
+                int64_t ac = (a_batch[ad] == 1) ? 0 : coord;
+                a_offset += ac * a_batch_strides[ad];
+            }
+            int const bd = d - b_boff;
+            if (bd >= 0) {
+                int64_t bc = (b_batch[bd] == 1) ? 0 : coord;
+                b_offset += bc * b_batch_strides[bd];
+            }
+        }
 
-                int const ad = d - a_boff;
-                if (ad >= 0) {
-                    int64_t ac = (a_batch[ad] == 1) ? 0 : coord;
-                    a_offset += ac * a_batch_strides[ad];
-                }
-                int const bd = d - b_boff;
-                if (bd >= 0) {
-                    int64_t bc = (b_batch[bd] == 1) ? 0 : coord;
-                    b_offset += bc * b_batch_strides[bd];
+        a_offsets[batch] = a_offset * mat_a_size;
+        b_offsets[batch] = b_offset * mat_b_size;
+    }
+
+    // 当3个矩阵工作集不能放到 L2 缓存时，需要分块
+    // batch 并行：A tile + B tile + C tile = 3 个 T×T 子块
+    int64_t const tile_size = ComputeTileSize();
+    int64_t tot_flops = batch_count * 2 * m * k * n;
+    int num_threads = ComputeNumThreads(tot_flops);
+
+    if (m * k + k * n + m * n <= tile_size * tile_size) {
+        #pragma omp parallel for schedule(static) num_threads(num_threads) if (num_threads > 1)
+        for (int64_t batch = 0; batch < batch_count; ++batch) {
+            float const* a_ptr = a_data + a_offsets[batch];
+            float const* b_ptr = b_data + b_offsets[batch];
+            float* c_ptr = out_data + batch * mat_c_size;
+            for (int i = 0; i < m; ++i) {
+                for (int p = 0; p < k; ++p) {
+                    float t = a_ptr[i * k + p];
+                    #pragma omp simd
+                    for (int j = 0; j < n; ++j) {
+                        c_ptr[i * n + j] += t * b_ptr[p * n + j];
+                    }
                 }
             }
-
-            Gemm2DKernel(a_data + a_offset * mat_a_size + row * k,
-                    b_data + b_offset * mat_b_size,
-                    out_data + batch * mat_c_size + row * n,
-                    1, k, n);
+        }
+    } else {
+        #pragma omp parallel for schedule(static) num_threads(num_threads) if (num_threads > 1)
+        for (int64_t batch = 0; batch < batch_count; ++batch) {
+            float const* a_ptr = a_data + a_offsets[batch];
+            float const* b_ptr = b_data + b_offsets[batch];
+            float* c_ptr = out_data + batch * mat_c_size;
+            // note: jj-kk-ii
+            for (int64_t jj = 0; jj < n; jj += tile_size) {
+                for (int64_t kk = 0; kk < k; kk += tile_size) {
+                    for (int64_t ii = 0; ii < m; ii += tile_size) {
+                        auto i_end = std::min(ii + tile_size, m);
+                        auto k_end = std::min(kk + tile_size, k);
+                        auto j_end = std::min(jj + tile_size, n);
+                        // i-k-j
+                        for (int64_t i = ii; i < i_end; ++i) {
+                            auto const* a_row = a_ptr + i * k;
+                            auto* c_row = c_ptr + i * n;
+                            for (int64_t p = kk; p < k_end; ++p) {
+                                auto t = a_row[p];
+                                auto const* b_row = b_ptr + p * n;
+                                #pragma omp simd
+                                for (int64_t j = jj; j < j_end; ++j) {
+                                    c_row[j] += t * b_row[j];
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 

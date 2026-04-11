@@ -102,7 +102,18 @@ bool VulkanContext::Init()
     max_shared_memory_ = props.limits.maxComputeSharedMemorySize;
     spdlog::info("VulkanContext: maxWorkgroupSize=[{}, {}, {}], sharedMem={:.2}kiB",
                  max_workgroup_size_x_, max_workgroup_size_y_, max_workgroup_size_z,
-                 static_cast<float>(max_shared_memory_) / 1024);
+                 max_shared_memory_ / 1024.0);
+
+    // 打印显存信息
+    // memoryHeaps 描述物理内存区域，DEVICE_LOCAL 标志的 heap 即为显存（VRAM）
+    auto mem_props = physical_device_.getMemoryProperties();
+    for (uint32_t i = 0; i < mem_props.memoryHeapCount; ++i) {
+        auto const& heap = mem_props.memoryHeaps[i];
+        bool is_device_local = static_cast<bool>(heap.flags & vk::MemoryHeapFlagBits::eDeviceLocal);
+        spdlog::info("VulkanContext: heap {}: {:.2f} GiB {}",
+                     i, heap.size / 1024.0 / 1024.0 / 1024.0,
+                     is_device_local ? "(device-local / VRAM)" : "(host / system RAM)");
+    }
 
     // Find compute queue family index
     // queue family 是 GPU 上的一类功能相同的队列的集合（Vulkan 的抽象概念，实现任务提交/排序/异步等待任务），可以有多个具体的 queue 实例

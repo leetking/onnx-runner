@@ -1,6 +1,6 @@
 build/
-*.pb.{h,cc}
 .xmake/
+*.pb.{h,cc}
 .ccls
 compile_commands.json
 __pycache__/

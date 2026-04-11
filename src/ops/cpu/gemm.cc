@@ -7,6 +7,7 @@
 #include "spdlog/spdlog.h"
 
 #include "onnx/graph.h"
+#include "ops/cpu/compute_helpers.h"
 #include "ops/op_helpers.h"
 #include "ops/op_registry.h"
 #include "tensor/tensor.h"
@@ -59,26 +60,116 @@ bool Gemm::Compute(std::vector<Tensor const*> const& inputs,
     Tensor result({m, n}, DataType::kFloat32);
     float* out_data = result.Data<float>();
 
-    for (int64_t mi = 0; mi < m; ++mi) {
-        for (int64_t ni = 0; ni < n; ++ni) {
-            float sum = 0.0f;
-            for (int64_t ki = 0; ki < k; ++ki) {
-                float const av = trans_a ? a_data[ki * m + mi] : a_data[mi * k + ki];
-                float const bv = trans_b ? b_data[ni * k + ki] : b_data[ki * n + ni];
-                sum += av * bv;
-            }
-            out_data[mi * n + ni] = alpha * sum;
-        }
-    }
-
     // 加 C（支持 [M, N] 或 [N] broadcast）
     if (c != nullptr && beta != 0.0f) {
         float const* c_data = c->Data<float>();
         int64_t const c_elems = c->NumElements();
-        for (int64_t mi = 0; mi < m; ++mi) {
-            for (int64_t ni = 0; ni < n; ++ni) {
-                float const cv = c_elems == n ? c_data[ni] : c_data[mi * n + ni];
-                out_data[mi * n + ni] += beta * cv;
+        int64_t b = 0;
+        for (int64_t i = 0; i < m; ++i) {
+            #pragma omp simd
+            for (int64_t j = 0; j < n; ++j) {
+                out_data[i * n + j] = beta * c_data[b+j];
+            }
+            b += (c_elems == n ? 0 : n);
+        }
+    }
+
+    // 转置分支外提，避免内层循环判断。
+    // tiling: jj → kk → i（外层固定 B 的 tile 常驻 L2，所有 i 行复用）
+    // A 原始 shape: transA ? [K, M] : [M, K]
+    // B 原始 shape: transB ? [N, K] : [K, N]
+    // A[i,p] 逻辑索引:  transA ? a[p * m + i] : a[i * k + p]
+    // B[p,j] 逻辑索引:  transB ? b[j * k + p] : b[p * n + j]
+
+    // OMP: 按计算量决定线程数，在 m 维度并行（各行写 C 的不同区域，无竞争）
+    int const num_threads = ComputeNumThreads(2 * m * k * n);
+    int64_t const tile_size = ComputeTileSize(1);
+
+    // NN ikj 核心：A[rows, inner] × B[inner, cols]，结果累加到 dst[rows, cols]
+    // 调用者保证 dst 已初始化（零或 beta*C）
+    auto nn_kernel = [&](float const* A, int64_t rows, int64_t inner, int64_t cols,
+                         float const* B, float scale, float* dst) {
+        int64_t const rpt = std::max(rows / num_threads, int64_t{1});
+        bool const need_tile = (rpt * inner + inner * cols) > tile_size * tile_size;
+        if (!need_tile) {
+            #pragma omp parallel for schedule(static) num_threads(num_threads) if(num_threads > 1)
+            for (int64_t i = 0; i < rows; ++i) {
+                float const* l_row = A + i * inner;
+                float* d_row = dst + i * cols;
+                for (int64_t p = 0; p < inner; ++p) {
+                    float t = scale * l_row[p];
+                    float const* r_row = B + p * cols;
+                    #pragma omp simd
+                    for (int64_t j = 0; j < cols; ++j) {
+                        d_row[j] += t * r_row[j];
+                    }
+                }
+            }
+        } else {
+            #pragma omp parallel for schedule(static) num_threads(num_threads) if(num_threads > 1)
+            for (int64_t i = 0; i < rows; ++i) {
+                float const* l_row = A + i * inner;
+                float* d_row = dst + i * cols;
+                for (int64_t jj = 0; jj < cols; jj += tile_size) {
+                    int64_t const j_end = std::min(jj + tile_size, cols);
+                    for (int64_t kk = 0; kk < inner; kk += tile_size) {
+                        int64_t const k_end = std::min(kk + tile_size, inner);
+                        for (int64_t p = kk; p < k_end; ++p) {
+                            float t = scale * l_row[p];
+                            float const* r_row = B + p * cols;
+                            #pragma omp simd
+                            for (int64_t j = jj; j < j_end; ++j) {
+                                d_row[j] += t * r_row[j];
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    };
+
+    if (!trans_a && !trans_b) {
+        // A[M,K] × B[K,N] — 标准 NN
+        nn_kernel(a_data, m, k, n, b_data, alpha, out_data);
+    } else if (trans_a && !trans_b) {
+        // A 存储为 [K,M]，转置为 A'[M,K] 后复用 NN 核心
+        std::vector<float> a_t(m * k);
+        for (int64_t p = 0; p < k; ++p) {
+            for (int64_t i = 0; i < m; ++i) {
+                a_t[i * k + p] = a_data[p * m + i];
+            }
+        }
+        nn_kernel(a_t.data(), m, k, n, b_data, alpha, out_data);
+    } else if (!trans_a && trans_b) {
+        // A: a[i*k+p] 行连续, B 存储为 [N, K]: b[j*k+p]
+        // 内积模式：每次内层访问 A 一行 + B 一行，工作集很小，不需要 tiling
+        #pragma omp parallel for schedule(static) num_threads(num_threads) if(num_threads > 1)
+        for (int64_t i = 0; i < m; ++i) {
+            float const* a_row = a_data + i * k;
+            float* c_row = out_data + i * n;
+            for (int64_t j = 0; j < n; ++j) {
+                float sum = 0.0f;
+                float const* b_row = b_data + j * k;
+                #pragma omp simd reduction(+:sum)
+                for (int64_t p = 0; p < k; ++p) {
+                    sum += a_row[p] * b_row[p];
+                }
+                c_row[j] += alpha * sum;
+            }
+        }
+    } else {
+        // transA && transB: A^T * B^T = (B * A)^T
+        // B 存储为 [N,K]，A 存储为 [K,M] — 恰好是 NN 布局
+        // 先算 D[N,M] = B[N,K] × A[K,M]，再转置写回 out[M,N]
+        std::vector<float> d_buf(n * m, 0.0f);
+        nn_kernel(b_data, n, k, m, a_data, alpha, d_buf.data());
+
+        // 转置 D[N,M] → out[M,N]
+        #pragma omp parallel for schedule(static) num_threads(num_threads) if(num_threads > 1)
+        for (int64_t i = 0; i < m; ++i) {
+            float* c_row = out_data + i * n;
+            for (int64_t j = 0; j < n; ++j) {
+                c_row[j] += d_buf[j * m + i];
             }
         }
     }

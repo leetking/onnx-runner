@@ -122,9 +122,7 @@ bool ComputePipeline::Dispatch(std::vector<vk::Buffer> const& buffers,
 
     // 一次性 descriptor pool
     vk::DescriptorPoolSize pool_size{vk::DescriptorType::eStorageBuffer, num_buffers_};
-
     vk::DescriptorPoolCreateInfo pool_ci{{}, 1, pool_size};
-
     auto [pool_result, desc_pool] = device.createDescriptorPool(pool_ci);
     if (pool_result != vk::Result::eSuccess) {
         spdlog::error("ComputePipeline::Dispatch: failed to create descriptor pool: {}",
@@ -136,7 +134,6 @@ bool ComputePipeline::Dispatch(std::vector<vk::Buffer> const& buffers,
 
     // 分配 descriptor set
     vk::DescriptorSetAllocateInfo ds_alloc{desc_pool, descriptor_set_layout_};
-
     auto [ds_result, desc_sets] = device.allocateDescriptorSets(ds_alloc);
     if (ds_result != vk::Result::eSuccess) {
         spdlog::error("ComputePipeline::Dispatch: failed to allocate descriptor set: {}",
@@ -149,6 +146,8 @@ bool ComputePipeline::Dispatch(std::vector<vk::Buffer> const& buffers,
     std::vector<vk::DescriptorBufferInfo> buf_infos(num_buffers_);
     std::vector<vk::WriteDescriptorSet> writes(num_buffers_);
     for (uint32_t i = 0; i < num_buffers_; ++i) {
+        // 使用这个 buffer 的那部分内存 [0, VK_WHOLE_SIZE) 表示整个 buffer
+        // [0, 1024) 表示前 1024 字节
         buf_infos[i] = vk::DescriptorBufferInfo{buffers[i], 0, VK_WHOLE_SIZE};
 
         writes[i].dstSet = desc_set;
@@ -166,7 +165,6 @@ bool ComputePipeline::Dispatch(std::vector<vk::Buffer> const& buffers,
         [&](vk::CommandBuffer cmd) {
             cmd.bindPipeline(vk::PipelineBindPoint::eCompute, pipeline_);
             cmd.bindDescriptorSets(vk::PipelineBindPoint::eCompute, pipeline_layout_, 0, desc_set, {});
-
             if (push_data && push_size > 0) {
                 cmd.pushConstants(pipeline_layout_, vk::ShaderStageFlagBits::eCompute,
                                   0, push_size, push_data);

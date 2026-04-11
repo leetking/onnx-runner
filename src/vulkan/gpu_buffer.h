@@ -59,8 +59,8 @@ private:
     bool ReadStaging(void* data, vk::DeviceSize size);
 
     vk::Device device_;
-    vk::Buffer buffer_;
-    vk::DeviceMemory memory_;
+    vk::Buffer buffer_;         // 逻辑设备的“内存“概念，buffer
+    vk::DeviceMemory memory_;   // 物理设备的VRAM，memory
     vk::DeviceSize size_ = 0;
 };
 
