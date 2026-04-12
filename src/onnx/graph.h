@@ -11,6 +11,8 @@
 
 namespace onnx_runner {
 
+enum class DataType : int;
+
 // 计算图中的一个算子节点。
 struct Node {
     int index;                                                   // 图中的序号
@@ -24,7 +26,7 @@ struct Node {
 // 描述图中每个张量的元信息。
 struct TensorInfo {
     std::string name;
-    int data_type = 0;             // TensorProto::DataType 枚举值
+    DataType data_type = DataType(0);
     std::vector<int64_t> shape;    // 维度（可含 -1 表示动态）
     int producer = -1;             // 产生此张量的节点 index，-1 表示外部输入/initializer
     std::vector<int> consumers;    // 消费此张量的节点 index 列表

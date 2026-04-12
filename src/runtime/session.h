@@ -3,6 +3,7 @@
 
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "tensor/tensor.h"
@@ -50,8 +51,14 @@ public:
     Tensor const* GetOutput(std::string const& name) const;
 
 private:
+    // 传递式常量折叠：沿拓扑序执行所有输入均已知的节点，结果存入 tensors_，
+    // 从运行时拓扑序中移除。
+    bool FoldConstants();
+
     Graph const* graph_ = nullptr;
     std::unordered_map<std::string, Tensor> tensors_;
+    std::vector<int> runtime_topo_;                          // 折叠后的运行时拓扑序
+    std::unordered_set<std::string_view> folded_names_;      // 折叠产生的张量名，Reset 时保留
 };
 
 }  // namespace onnx_runner

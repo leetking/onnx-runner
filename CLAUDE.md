@@ -80,8 +80,13 @@ tests/
 - **proto3 字段访问**：直接访问内容判断有效性，不用 `has_xxx()`；仅在零值有歧义时例外（如 `has_dim_value()` 区分固定维度与符号维度）
 - **map 查找**：使用 C++20 `contains()` 判断 key 是否存在，不用 `find() == end()`
 - **循环风格**：优先 range-for，仅在需要索引等特殊场景才用传统 for
+- **ranges 库**：优先使用 `std::ranges::` / `std::views::` 算法替代传统 STL 算法，如 `std::ranges::all_of`、`std::ranges::sort`、`std::erase_if` 等，保持代码简洁
 - 不要添加 `Copyright` 相关注释
 - **commit 格式**：消息体用 `- ` 逐条列出变更，不添加 Co-Authored-By 信息
+- **字符串拼接**：使用 `s.append("...")` 而非 `s += "..."`
+- **格式化**：优先使用 `fmt::format` / `fmt::format_to`，不用 `std::to_string` + 拼接
+- **`fmt::join`**：列表格式化使用 `fmt::join(container, ", ")`，需 `#include "spdlog/fmt/ranges.h"`
+- **spdlog + fmt**：spdlog 配置了 `fmt_external=true`，使用外部 fmt 库（非 bundled），`fmt::join` 等完整功能可用
 
 ## OpenMP 使用指引
 参考文件 `notes/omp.md`

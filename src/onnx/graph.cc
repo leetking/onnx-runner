@@ -6,6 +6,8 @@
 
 #include "spdlog/spdlog.h"
 
+#include "tensor/tensor.h"
+
 namespace onnx_runner {
 
 namespace {
@@ -17,8 +19,8 @@ TensorInfo ExtractTensorInfo(onnx::ValueInfoProto const& vi)
     info.name = vi.name();
 
     auto const& tt = vi.type().tensor_type();
-    info.data_type = tt.elem_type();
-    if (info.data_type == 0) return info;
+    info.data_type = static_cast<DataType>(tt.elem_type());
+    if (info.data_type == DataType(0)) return info;
 
     for (int i = 0; i < tt.shape().dim_size(); ++i) {
         auto const& d = tt.shape().dim(i);

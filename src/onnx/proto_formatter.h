@@ -10,8 +10,10 @@
 #pragma once
 
 #include "spdlog/fmt/fmt.h"
+#include "spdlog/fmt/ranges.h"
 
 #include "onnx.pb.h"
+#include "tensor/tensor.h"
 
 // ModelProto: "Model(ir=3, opset=8, producer=CNTK 2.5.1)"
 template <>
@@ -52,56 +54,22 @@ struct fmt::formatter<onnx::NodeProto> {
         if (!n.name().empty()) {
             out = fmt::format_to(out, ", {}", n.name());
         }
-        out = fmt::format_to(out, ", [");
-        for (int i = 0; i < n.input_size(); ++i) {
-            if (i > 0) out = fmt::format_to(out, ", ");
-            out = fmt::format_to(out, "{}", n.input(i));
-        }
-        out = fmt::format_to(out, "] -> [");
-        for (int i = 0; i < n.output_size(); ++i) {
-            if (i > 0) out = fmt::format_to(out, ", ");
-            out = fmt::format_to(out, "{}", n.output(i));
-        }
-        return fmt::format_to(out, "])");
+        return fmt::format_to(out, ", [{}] -> [{}])",
+                              fmt::join(n.input(), ", "),
+                              fmt::join(n.output(), ", "));
     }
 };
 
-// TensorProto: "Tensor(weight, FLOAT, [3, 64, 7, 7])"
+// TensorProto: "Tensor(weight, float32, [3, 64, 7, 7])"
 template <>
 struct fmt::formatter<onnx::TensorProto> {
     constexpr auto parse(format_parse_context& ctx) { return ctx.begin(); }
 
     template <typename FormatContext>
     auto format(onnx::TensorProto const& t, FormatContext& ctx) const {
-        auto out = fmt::format_to(ctx.out(), "Tensor({}, {}, [",
-                                  t.name(), DataTypeName(t.data_type()));
-        for (int i = 0; i < t.dims_size(); ++i) {
-            if (i > 0) out = fmt::format_to(out, ", ");
-            out = fmt::format_to(out, "{}", t.dims(i));
-        }
-        return fmt::format_to(out, "])");
-    }
-
-private:
-    static auto DataTypeName(int dt) -> char const* {
-        switch (dt) {
-            case onnx::TensorProto::FLOAT:      return "FLOAT";
-            case onnx::TensorProto::UINT8:       return "UINT8";
-            case onnx::TensorProto::INT8:        return "INT8";
-            case onnx::TensorProto::UINT16:      return "UINT16";
-            case onnx::TensorProto::INT16:       return "INT16";
-            case onnx::TensorProto::INT32:       return "INT32";
-            case onnx::TensorProto::INT64:       return "INT64";
-            case onnx::TensorProto::STRING:      return "STRING";
-            case onnx::TensorProto::BOOL:        return "BOOL";
-            case onnx::TensorProto::FLOAT16:     return "FLOAT16";
-            case onnx::TensorProto::DOUBLE:      return "DOUBLE";
-            case onnx::TensorProto::UINT32:      return "UINT32";
-            case onnx::TensorProto::UINT64:      return "UINT64";
-            case onnx::TensorProto::COMPLEX64:   return "COMPLEX64";
-            case onnx::TensorProto::COMPLEX128:  return "COMPLEX128";
-            case onnx::TensorProto::BFLOAT16:    return "BFLOAT16";
-            default:                             return "UNKNOWN";
-        }
+        return fmt::format_to(ctx.out(), "Tensor({}, {}, [{}])",
+                              t.name(),
+                              onnx_runner::DataTypeName(static_cast<onnx_runner::DataType>(t.data_type())),
+                              fmt::join(t.dims().begin(), t.dims().end(), ", "));
     }
 };

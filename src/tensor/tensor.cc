@@ -58,6 +58,18 @@ DataType DataTypeFromName(std::string_view name)
 // Shape 工具函数
 // ---------------------------------------------------------------------------
 
+std::string FormatShape(Shape const& shape)
+{
+    std::string s = "[";
+    for (size_t i = 0; i < shape.size(); ++i) {
+        if (i > 0) s.append(", ");
+        if (shape[i] < 0) s.append("?");
+        else s.append(std::to_string(shape[i]));
+    }
+    s.append("]");
+    return s;
+}
+
 std::vector<int64_t> ComputeStrides(Shape const& shape)
 {
     auto const rank = static_cast<int>(shape.size());

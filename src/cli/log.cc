@@ -1,6 +1,7 @@
 // 日志初始化实现。
 #include "cli/log.h"
 
+#include <algorithm>
 #include <memory>
 #include <string>
 
@@ -18,7 +19,7 @@ void Init(Options const& opts)
 {
     std::shared_ptr<spdlog::logger> logger;
 
-    if (opts.serve) {
+    if (opts.command == "serve") {
         // serve 模式：写文件或 stderr，带时间戳
         if (!opts.log_file.empty()) {
             auto sink = std::make_shared<spdlog::sinks::basic_file_sink_mt>(opts.log_file);
@@ -37,10 +38,16 @@ void Init(Options const& opts)
 
     spdlog::set_default_logger(logger);
 
-    auto level = spdlog::level::info;
-    if (opts.verbose >= 2) level = spdlog::level::trace;
-    else if (opts.verbose >= 1) level = spdlog::level::debug;
-    spdlog::set_level(level);
+    // verbose: 0=error, 1=warn, 2=info, 3=debug, 4=trace
+    static constexpr spdlog::level::level_enum kLevels[] = {
+        spdlog::level::err,
+        spdlog::level::warn,
+        spdlog::level::info,
+        spdlog::level::debug,
+        spdlog::level::trace,
+    };
+    int clamped = std::max(0, std::min(opts.verbose, 4));
+    spdlog::set_level(kLevels[clamped]);
 }
 
 }  // namespace log

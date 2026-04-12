@@ -13,7 +13,7 @@ set_policy("build.fence", false)
 
 -- 依赖
 add_requires("protobuf-cpp 3.*", {alias = "protobuf"})
-add_requires("spdlog")
+add_requires("spdlog", {configs = {fmt_external = true}})
 add_requires("openmp")
 add_requires("nlohmann_json")
 -- main: true 表示使用 gtest 的 main 函数
@@ -45,6 +45,11 @@ target("onnx-runner-core")
     -- Shader 编译：GLSL → SPIR-V → C++ header（内置规则，需系统安装 glslangValidator）
     add_rules("utils.glsl2spv", {bin2c = true})
     add_files("src/vulkan/shaders/*.comp")
+
+    -- -- release 模式下，开启最高优化等级
+    -- if is_mode("release") then
+    --     set_optimize("fastest")
+    -- end
 target_end()
 
 -- 主程序
@@ -100,9 +105,8 @@ target("gpt2")
             end
         end
         envs["ONNX_RUNNER_BIN"] = runner_target:targetfile()
-        envs["ONNX_RUNNER_MODEL"] = path.join(os.projectdir(), "models/gpt2/gpt2.onnx")
         local args = table.wrap(option.get("arguments"))
-        os.execv("python3", table.join({"scripts/llm_server.py"}, args), {envs = envs})
+        os.execv("python3", table.join({"scripts/gpt2_server.py"}, args), {envs = envs})
     end)
 target_end()
 

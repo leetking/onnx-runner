@@ -1,23 +1,26 @@
 #!/usr/bin/env python3
-"""LLM 推理脚本：通过 onnx-runner serve 模式进行文本生成。
+"""GPT-2 推理脚本：通过 onnx-runner serve 模式进行文本生成。
 
-支持两种 GPT2 模型：
-  - gpt2-lm-head-10.onnx (opset 10, 无 KV-Cache): 每次发完整序列
-  - gpt2.onnx (opset 14, 有 KV-Cache): 首次发完整 prompt，续生成只发 1 个新 token
-    KV-Cache 由 C++ serve 端自动管理。
+支持三种模型变体（通过 --variant 选择）：
+  - fp32   : gpt2.onnx (opset 14, KV-Cache, 476MB) — 默认
+  - int8   : gpt2-int8.onnx (opset 14, KV-Cache, 267MB) — 量化版
+  - legacy : gpt2-lm-head-10.onnx (opset 10, 无 KV-Cache, 635MB) — 旧版参考
 
 用法:
-    # 文本生成（KV-Cache 模型，速度更快）
-    python3 scripts/llm_server.py generate -t "Once upon a time"
+    # 文本生成（默认 fp32）
+    python3 scripts/gpt2_server.py generate -t "Once upon a time"
+
+    # 使用 int8 量化版
+    python3 scripts/gpt2_server.py generate -t "Once upon a time" --variant int8
 
     # 数值对比验证
-    python3 scripts/llm_server.py verify -t "Hello, how are you?"
+    python3 scripts/gpt2_server.py verify -t "Hello, how are you?"
 
     # 性能对比
-    python3 scripts/llm_server.py bench -t "Hello" -n 5
+    python3 scripts/gpt2_server.py bench -t "Hello" -n 5
 
-    # 显示 onnx-runner 日志
-    python3 scripts/llm_server.py generate -t "Hello" -v
+    # 显示 onnx-runner debug 日志
+    python3 scripts/gpt2_server.py generate -t "Hello" -v 3
 """
 
 import atexit
@@ -37,20 +40,31 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import serve_pb2
 
 # ---------------------------------------------------------------------------
-# 默认路径
+# 默认路径与模型变体
 # ---------------------------------------------------------------------------
 
 _PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-_DEFAULT_MODEL = os.environ.get(
-    "ONNX_RUNNER_MODEL",
-    os.path.join(_PROJECT_ROOT, "models/gpt2/gpt2.onnx"),
-)
+_MODEL_DIR = os.path.join(_PROJECT_ROOT, "models/gpt2")
 _DEFAULT_RUNNER = os.environ.get(
     "ONNX_RUNNER_BIN",
     os.path.join(_PROJECT_ROOT, "build/linux/x86_64/debug/onnx-runner"),
 )
 
+_VARIANTS = {
+    "fp32": "gpt2.onnx",
+    "int8": "gpt2-int8.onnx",
+    "legacy": "gpt2-lm-head-10.onnx",
+}
+
 _GPT2_EOS = 50256
+
+
+def resolve_model_path(opts):
+    """根据 --model 或 --variant 确定模型路径。--model 优先。"""
+    if opts.model:
+        return opts.model
+    filename = _VARIANTS[opts.variant]
+    return os.path.join(_MODEL_DIR, filename)
 
 
 # ---------------------------------------------------------------------------
@@ -118,16 +132,16 @@ def detect_model_type(model_path):
 class ServeConnection:
     """管理 onnx-runner --serve 常驻进程的长连接。"""
 
-    def __init__(self, model_path, verbose=0, log_file=None):
-        cmd = [_DEFAULT_RUNNER, "--model", model_path, "--serve"]
-        for _ in range(verbose):
-            cmd.append("-v")
+    def __init__(self, model_path, verbose=2, log_file=None):
+        cmd = [_DEFAULT_RUNNER, "serve", model_path]
+        if verbose != 2:
+            cmd.extend(["-v", str(verbose)])
         if log_file:
             cmd.extend(["--log", log_file])
 
         if log_file:
             stderr_dest = subprocess.DEVNULL
-        elif verbose > 0:
+        elif verbose > 2:
             stderr_dest = sys.stderr
         else:
             stderr_dest = subprocess.DEVNULL
@@ -185,7 +199,7 @@ class ServeConnection:
 _CONNECTIONS = {}
 
 
-def _get_connection(model_path, verbose=0, log_file=None):
+def _get_connection(model_path, verbose=2, log_file=None):
     if model_path not in _CONNECTIONS:
         _CONNECTIONS[model_path] = ServeConnection(
             model_path, verbose=verbose, log_file=log_file,
@@ -193,7 +207,7 @@ def _get_connection(model_path, verbose=0, log_file=None):
     return _CONNECTIONS[model_path]
 
 
-def run_serve(model_path, token_ids, verbose=0, log_file=None):
+def run_serve(model_path, token_ids, verbose=2, log_file=None):
     """通过长连接调用 onnx-runner --serve 进行一次前向推理。"""
     conn = _get_connection(model_path, verbose, log_file)
     return conn.infer(token_ids)
@@ -234,15 +248,17 @@ def cmd_verify(opts):
     enc = get_tokenizer()
     text = opts.text or "Hello, how are you?"
     token_ids = enc.encode(text)
+    model_path = resolve_model_path(opts)
 
-    print(f"Input: {text!r}  tokens={token_ids}")
+    print(f"Model:   {os.path.basename(model_path)} ({opts.variant})")
+    print(f"Input:   {text!r}  tokens={token_ids}")
 
     t0 = time.monotonic()
-    logits_serve = run_serve(opts.model, token_ids,
+    logits_serve = run_serve(model_path, token_ids,
                              verbose=opts.verbose, log_file=opts.log_file)
     t_serve = time.monotonic() - t0
 
-    conn = _get_connection(opts.model)
+    conn = _get_connection(model_path)
 
     # reference 仅在非 KV-Cache 模型时使用（KV-Cache 模型的 reference 需要额外输入）
     if conn.has_kv_cache:
@@ -257,7 +273,7 @@ def cmd_verify(opts):
         return
 
     t0 = time.monotonic()
-    ref_session = load_reference_session(opts.model)
+    ref_session = load_reference_session(model_path)
     logits_ref = run_reference(ref_session, token_ids, conn.input_name, conn.input_ndim)
     t_ref = time.monotonic() - t0
 
@@ -274,7 +290,7 @@ def cmd_verify(opts):
     print(f"  max diff:  {diff.max():.2e}  mean diff: {diff.mean():.2e}")
     print(f"  top-5 match: {'YES' if match else 'NO'}")
 
-    if opts.verbose:
+    if opts.verbose >= 3:
         print()
         for label, top5, logits in [("serve", top5_serve, last_serve),
                                      ("reference", top5_ref, last_ref)]:
@@ -314,12 +330,12 @@ def _flush_utf8(buf):
     return buf[consumed:]
 
 
-def generate_one(opts, token_ids, use_reference=False, ref_session=None):
+def generate_one(opts, model_path, token_ids, use_reference=False, ref_session=None):
     """执行一次完整的文本生成，返回最终 token 列表。"""
     enc = get_tokenizer()
     print(enc.decode(token_ids), end="", flush=True)
 
-    conn = _get_connection(opts.model, opts.verbose, opts.log_file)
+    conn = _get_connection(model_path, opts.verbose, opts.log_file)
 
     byte_buf = b""
     generated = 0
@@ -332,7 +348,7 @@ def generate_one(opts, token_ids, use_reference=False, ref_session=None):
         if use_reference:
             logits = run_reference(ref_session, token_ids, conn.input_name, conn.input_ndim)
         else:
-            logits = run_serve(opts.model, send_ids,
+            logits = run_serve(model_path, send_ids,
                                verbose=opts.verbose, log_file=opts.log_file)
 
         # 取最后一个位置的 logits
@@ -378,19 +394,20 @@ def generate_one(opts, token_ids, use_reference=False, ref_session=None):
 
 def cmd_generate(opts):
     enc = get_tokenizer()
+    model_path = resolve_model_path(opts)
 
     use_reference = opts.backend == "reference"
     ref_session = None
     if use_reference:
         print("Loading onnx reference model...")
-        ref_session = load_reference_session(opts.model)
+        ref_session = load_reference_session(model_path)
         print("Ready.\n")
 
     if opts.text:
         token_ids = enc.encode(opts.text)
-        generate_one(opts, token_ids, use_reference, ref_session)
+        generate_one(opts, model_path, token_ids, use_reference, ref_session)
     else:
-        print("Interactive mode (Ctrl+D to exit)")
+        print(f"Interactive mode ({os.path.basename(model_path)}, Ctrl+D to exit)")
         print("=" * 40)
         while True:
             try:
@@ -401,7 +418,7 @@ def cmd_generate(opts):
             if not text.strip():
                 continue
             token_ids = enc.encode(text)
-            generate_one(opts, token_ids, use_reference, ref_session)
+            generate_one(opts, model_path, token_ids, use_reference, ref_session)
 
 
 # ---------------------------------------------------------------------------
@@ -412,13 +429,15 @@ def cmd_bench(opts):
     enc = get_tokenizer()
     text = opts.text or "Hello"
     token_ids = enc.encode(text)
+    model_path = resolve_model_path(opts)
 
-    print(f"Input: {text!r}  tokens={token_ids}  rounds={opts.rounds}")
+    print(f"Model:   {os.path.basename(model_path)} ({opts.variant})")
+    print(f"Input:   {text!r}  tokens={token_ids}  rounds={opts.rounds}")
 
     times_serve = []
     for i in range(opts.rounds):
         t0 = time.monotonic()
-        run_serve(opts.model, token_ids,
+        run_serve(model_path, token_ids,
                   verbose=opts.verbose, log_file=opts.log_file)
         elapsed = time.monotonic() - t0
         times_serve.append(elapsed)
@@ -438,6 +457,7 @@ _COMMANDS = {
 
 
 def make_parser():
+    variant_help = ", ".join(f"{k} ({v})" for k, v in _VARIANTS.items())
     usage = (
         "%prog <command> [options]\n\n"
         "Commands:\n"
@@ -447,12 +467,14 @@ def make_parser():
     )
     parser = OptionParser(usage=usage)
 
-    parser.add_option("-m", "--model", default=_DEFAULT_MODEL,
-                      help="ONNX 模型路径 [default: %default]")
+    parser.add_option("--variant", default="fp32",
+                      help=f"模型变体: {variant_help} [default: %default]")
+    parser.add_option("-m", "--model", default=None,
+                      help="手动指定模型路径（覆盖 --variant）")
     parser.add_option("-t", "--text", default=None,
                       help="输入文本")
-    parser.add_option("-v", "--verbose", action="count", default=0,
-                      help="显示 onnx-runner 日志（-v=info, -vv=debug, -vvv=trace）")
+    parser.add_option("-v", "--verbose", type="int", default=2,
+                      help="onnx-runner 日志级别 (0=error, 1=warn, 2=info, 3=debug, 4=trace) [default: %default]")
     parser.add_option("--log", dest="log_file", default=None,
                       help="onnx-runner 日志写入文件")
 
@@ -484,6 +506,9 @@ def main():
     command = args[0]
     if command not in _COMMANDS:
         parser.error(f"unknown command: {command!r} (choose from: {', '.join(_COMMANDS)})")
+
+    if opts.variant not in _VARIANTS:
+        parser.error(f"unknown variant: {opts.variant!r} (choose from: {', '.join(_VARIANTS)})")
 
     handler, _ = _COMMANDS[command]
     handler(opts)

@@ -85,7 +85,7 @@ int RunServe(Graph const& graph, Options const& opts)
         ++request_count;
         spdlog::info("[{}] request, {} bytes", request_count, payload_len);
 
-        session.Reset();
+        //session.Reset();
 
         // 设置客户端提供的输入
         bool client_provides_past = false;

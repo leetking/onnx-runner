@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <chrono>
 #include <numeric>
+#include <ranges>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -13,6 +14,7 @@
 #include "cli/input_loader.h"
 #include "cli/kv_cache.h"
 #include "cli/options.h"
+#include "cli/timing.h"
 #include "onnx/graph.h"
 #include "runtime/session.h"
 
@@ -54,7 +56,7 @@ int RunBench(Graph const& graph, Options const& opts)
 
     auto kv_mapping = DetectKvCache(graph);
 
-    spdlog::info("Benchmark: {} iterations, backend={}", opts.bench, opts.backend);
+    spdlog::info("Benchmark: {} iterations, backend={}", opts.iterations, opts.backend);
     if (!opts.input_path.empty()) {
         spdlog::info("Input:     {}", opts.input_path);
     } else {
@@ -74,7 +76,7 @@ int RunBench(Graph const& graph, Options const& opts)
     }
 
     std::vector<double> durations;
-    durations.reserve(opts.bench);
+    durations.reserve(opts.iterations);
 
     struct NodeStats {
         int index;
@@ -90,7 +92,7 @@ int RunBench(Graph const& graph, Options const& opts)
     };
     std::unordered_map<std::string, TypeStats> type_stats;
 
-    for (int iter = 0; iter < opts.bench; ++iter) {
+    for (int iter = 0; iter < opts.iterations; ++iter) {
         Session session;
         if (!Session::Build(graph, session)) {
             spdlog::error("session build failed at iteration {}", iter);
@@ -101,23 +103,16 @@ int RunBench(Graph const& graph, Options const& opts)
 
         std::vector<OpTiming> timings;
 
-        spdlog::set_level(spdlog::level::warn);
         auto t0 = Clock::now();
         if (!session.Run(opts.backend, &timings)) {
-            spdlog::set_level(opts.verbose >= 2 ? spdlog::level::trace
-                              : opts.verbose >= 1 ? spdlog::level::debug
-                              : spdlog::level::info);
             spdlog::error("iteration {} failed", iter);
             return 1;
         }
         auto t1 = Clock::now();
-        spdlog::set_level(opts.verbose >= 2 ? spdlog::level::trace
-                          : opts.verbose >= 1 ? spdlog::level::debug
-                          : spdlog::level::info);
 
         double ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
         durations.push_back(ms);
-        spdlog::info("  [{:>3d}/{:>3d}] {:.3f} ms", iter + 1, opts.bench, ms);
+        spdlog::info("  [{:>3d}/{:>3d}] {:.3f} ms", iter + 1, opts.iterations, ms);
 
         for (auto const& t : timings) {
             auto& ns = node_stats[t.index];
@@ -133,19 +128,19 @@ int RunBench(Graph const& graph, Options const& opts)
     // 构建类型聚合
     for (auto const& [idx, ns] : node_stats) {
         auto& ts = type_stats[ns.op_type];
-        ts.total_ms += ns.total_ms / opts.bench;
+        ts.total_ms += ns.total_ms / opts.iterations;
         ++ts.count;
     }
 
     // 总体耗时统计
-    std::sort(durations.begin(), durations.end());
+    std::ranges::sort(durations);
     double sum = std::accumulate(durations.begin(), durations.end(), 0.0);
     double mean = sum / static_cast<double>(durations.size());
     double median = durations[durations.size() / 2];
     double p95 = durations[static_cast<size_t>(durations.size() * 0.95)];
 
     spdlog::info("");
-    spdlog::info("Results ({} iterations):", opts.bench);
+    spdlog::info("Results ({} iterations):", opts.iterations);
     spdlog::info("  mean:   {:>10.3f} ms", mean);
     spdlog::info("  median: {:>10.3f} ms", median);
     spdlog::info("  min:    {:>10.3f} ms", durations.front());
@@ -154,8 +149,7 @@ int RunBench(Graph const& graph, Options const& opts)
 
     // 按算子类型统计
     std::vector<std::pair<std::string, TypeStats>> type_vec(type_stats.begin(), type_stats.end());
-    std::sort(type_vec.begin(), type_vec.end(),
-              [](auto const& a, auto const& b) { return a.second.total_ms > b.second.total_ms; });
+    std::ranges::sort(type_vec, std::ranges::greater{}, [](auto const& p) { return p.second.total_ms; });
 
     double total_op_ms = std::accumulate(
         type_vec.begin(), type_vec.end(), 0.0,
@@ -169,26 +163,15 @@ int RunBench(Graph const& graph, Options const& opts)
                      op_type, ts.count, ts.total_ms, pct);
     }
 
-    // 按算子实例 top-10
-    std::vector<NodeStats const*> node_vec;
-    node_vec.reserve(node_stats.size());
+    // 按算子实例 top-10（平均耗时）
+    std::vector<OpTiming> avg_timings;
+    avg_timings.reserve(node_stats.size());
     for (auto const& [idx, ns] : node_stats) {
-        node_vec.push_back(&ns);
+        avg_timings.push_back({ns.index, ns.op_type, ns.name, ns.total_ms / opts.iterations});
     }
-    std::sort(node_vec.begin(), node_vec.end(),
-              [](auto const* a, auto const* b) { return a->total_ms > b->total_ms; });
 
     spdlog::info("");
-    spdlog::info("Top 10 ops (avg per iteration):");
-    int shown = 0;
-    for (auto const* ns : node_vec) {
-        if (shown >= 10) break;
-        double avg = ns->total_ms / opts.bench;
-        double pct = total_op_ms > 0 ? avg / total_op_ms * 100.0 : 0.0;
-        spdlog::info("  [{:>4d}] {:<16s} {:>8.3f} ms  {:>5.1f}%  {}",
-                     ns->index, ns->op_type, avg, pct, ns->name);
-        ++shown;
-    }
+    PrintTimingSummary(avg_timings, 10, spdlog::level::info);
 
     return 0;
 }

@@ -23,7 +23,7 @@ bool ShapeOp::Compute(std::vector<Tensor const*> const& inputs,
     }
 
     auto const& in_shape = inputs[0]->GetShape();
-    int const rank = static_cast<int>(in_shape.size());
+    int64_t const rank = static_cast<int64_t>(in_shape.size());
 
     // 支持 start/end 属性（opset 15+）
     int64_t start = GetAttr<int64_t>(node, "start", 0);
@@ -31,7 +31,7 @@ bool ShapeOp::Compute(std::vector<Tensor const*> const& inputs,
     if (start < 0) start += rank;
     if (end < 0) end += rank;
     start = std::max(start, int64_t{0});
-    end = std::min(end, static_cast<int64_t>(rank));
+    end = std::min(end, rank);
 
     int64_t const out_len = std::max(end - start, int64_t{0});
     Tensor result(Shape{out_len}, DataType::kInt64);

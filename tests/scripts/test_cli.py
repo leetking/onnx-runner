@@ -44,15 +44,21 @@ class TestCLI(unittest.TestCase):
         _require_runner()
 
     def test_info(self):
-        """--info 模式正常退出。"""
+        """info 子命令正常退出。"""
         _require_model()
-        result = _run([RUNNER, "--model", MODEL, "--info"])
+        result = _run([RUNNER, "info", MODEL])
         self.assertEqual(result.returncode, 0, result.stderr[:500])
 
     def test_infer_dummy(self):
         """普通推理（无 --input，使用 dummy 零值输入）正常退出。"""
         _require_model()
-        result = _run([RUNNER, "--model", MODEL])
+        result = _run([RUNNER, "infer", MODEL])
+        self.assertEqual(result.returncode, 0, result.stderr[:500])
+
+    def test_infer_implicit(self):
+        """省略 infer 子命令，直接传 model 路径，隐式推理。"""
+        _require_model()
+        result = _run([RUNNER, MODEL])
         self.assertEqual(result.returncode, 0, result.stderr[:500])
 
     def test_infer_jsonl(self):
@@ -68,26 +74,26 @@ class TestCLI(unittest.TestCase):
             f.write(jsonl + "\n")
             path = f.name
         try:
-            result = _run([RUNNER, "--model", MODEL, "--input", path])
+            result = _run([RUNNER, "infer", MODEL, "-i", path])
             self.assertEqual(result.returncode, 0, result.stderr[:500])
         finally:
             os.unlink(path)
 
     def test_bench(self):
-        """--bench 模式正常退出。"""
+        """bench 子命令正常退出。"""
         _require_model()
-        result = _run([RUNNER, "--model", MODEL, "--bench", "2"], timeout=300)
+        result = _run([RUNNER, "bench", MODEL, "-n", "2"], timeout=300)
         self.assertEqual(result.returncode, 0, result.stderr[:500])
 
     def test_missing_model(self):
         """不存在的模型路径应报错退出。"""
-        result = _run([RUNNER, "--model", "/nonexistent/model.onnx"])
+        result = _run([RUNNER, "infer", "/nonexistent/model.onnx"])
         self.assertNotEqual(result.returncode, 0)
 
     def test_backend_flag(self):
-        """--backend cpu 正常工作。"""
+        """-b cpu 正常工作。"""
         _require_model()
-        result = _run([RUNNER, "--model", MODEL, "--info", "--backend", "cpu"])
+        result = _run([RUNNER, "info", MODEL, "-b", "cpu"])
         self.assertEqual(result.returncode, 0, result.stderr[:500])
 
 

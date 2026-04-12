@@ -195,7 +195,7 @@ int LoadDummyInputs(Graph const& graph, Session& session)
         for (auto& d : shape) {
             if (d < 0) d = 1;
         }
-        auto dtype = static_cast<DataType>(info.data_type);
+        auto dtype = info.data_type;
         Tensor dummy(shape, dtype);
         session.SetInput(name, std::move(dummy));
         ++count;

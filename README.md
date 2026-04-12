@@ -156,7 +156,7 @@ src/
   runtime/
     session.{h,cc}              推理会话：加载权重 → 按拓扑序执行 → 输出
 scripts/
-  llm_server.py                 LLM 文本生成脚本（通过 serve 模式）
+  gpt2_server.py                GPT-2 文本生成脚本（通过 serve 模式）
   serve.proto                   Python 端 protobuf 定义
   serve_pb2.py                  生成的 Python protobuf 绑定
 tests/

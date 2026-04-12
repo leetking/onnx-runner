@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "spdlog/fmt/fmt.h"
+#include "spdlog/fmt/ranges.h"
 
 namespace onnx {
 class TensorProto;
@@ -41,6 +42,9 @@ DataType DataTypeFromName(std::string_view name);
 
 // Shape 就是 vector<int64_t>，free function 足够。
 using Shape = std::vector<int64_t>;
+
+// 格式化 shape 为可读字符串，如 "[1, 3, 224, 224]"。动态维度（-1）显示为 "?"。
+std::string FormatShape(Shape const& shape);
 
 /**
  * 根据 shape 计算行优先 strides（单位为元素数）。
@@ -143,12 +147,8 @@ struct fmt::formatter<onnx_runner::Tensor> {
 
     template <typename FormatContext>
     auto format(onnx_runner::Tensor const& t, FormatContext& ctx) const {
-        auto out = fmt::format_to(ctx.out(), "Tensor({}, [",
-                                  onnx_runner::DataTypeName(t.GetDataType()));
-        for (int i = 0; i < t.Rank(); ++i) {
-            if (i > 0) out = fmt::format_to(out, ", ");
-            out = fmt::format_to(out, "{}", t.GetShape()[i]);
-        }
-        return fmt::format_to(out, "])");
+        return fmt::format_to(ctx.out(), "Tensor({}, [{}])",
+                              onnx_runner::DataTypeName(t.GetDataType()),
+                              fmt::join(t.GetShape(), ", "));
     }
 };

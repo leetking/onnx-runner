@@ -12,22 +12,12 @@
 #include "cli/input_loader.h"
 #include "cli/kv_cache.h"
 #include "cli/options.h"
+#include "cli/timing.h"
 #include "onnx/graph.h"
 #include "runtime/session.h"
 #include "tensor/tensor.h"
 
 namespace onnx_runner {
-
-static std::string FormatShape(Shape const& shape)
-{
-    std::string s = "[";
-    for (size_t i = 0; i < shape.size(); ++i) {
-        if (i > 0) s.append(", ");
-        s.append(std::to_string(shape[i]));
-    }
-    s.append("]");
-    return s;
-}
 
 int RunInfer(Graph const& graph, Options const& opts)
 {
@@ -66,10 +56,13 @@ int RunInfer(Graph const& graph, Options const& opts)
     spdlog::info("");
 
     // 推理
-    if (!session.Run(opts.backend)) {
+    std::vector<OpTiming> timings;
+    if (!session.Run(opts.backend, &timings)) {
         spdlog::error("inference failed");
         return 1;
     }
+
+    PrintTimingSummary(timings);
 
     // 输出
     spdlog::info("Output:");

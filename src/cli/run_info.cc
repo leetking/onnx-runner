@@ -12,18 +12,6 @@
 
 namespace onnx_runner {
 
-static std::string FormatShape(std::vector<int64_t> const& shape)
-{
-    std::string s = "[";
-    for (size_t i = 0; i < shape.size(); ++i) {
-        if (i > 0) s.append(", ");
-        if (shape[i] < 0) s.append("?");
-        else s.append(std::to_string(shape[i]));
-    }
-    s.append("]");
-    return s;
-}
-
 int RunInfo(Graph const& graph, onnx::ModelProto const& model)
 {
     auto opset = model.opset_import_size() > 0 ? model.opset_import(0).version() : 0;
@@ -41,7 +29,7 @@ int RunInfo(Graph const& graph, onnx::ModelProto const& model)
     for (auto const& name : graph.InputNames()) {
         auto const& info = graph.TensorMap().at(name);
         spdlog::info("  {:<20s} {:<10s} {}",
-                     name, std::string(DataTypeName(static_cast<DataType>(info.data_type))),
+                     name, std::string(DataTypeName(info.data_type)),
                      FormatShape(info.shape));
     }
     spdlog::info("");
@@ -51,7 +39,7 @@ int RunInfo(Graph const& graph, onnx::ModelProto const& model)
     for (auto const& name : graph.OutputNames()) {
         auto const& info = graph.TensorMap().at(name);
         spdlog::info("  {:<20s} {:<10s} {}",
-                     name, std::string(DataTypeName(static_cast<DataType>(info.data_type))),
+                     name, std::string(DataTypeName(info.data_type)),
                      FormatShape(info.shape));
     }
     spdlog::info("");
@@ -85,7 +73,7 @@ int RunInfo(Graph const& graph, onnx::ModelProto const& model)
             auto it = graph.TensorMap().find(out_name);
             if (it != graph.TensorMap().end()) {
                 auto const& ti = it->second;
-                auto dtype = static_cast<DataType>(ti.data_type);
+                auto dtype = ti.data_type;
                 out_info.append(fmt::format("{} {}",
                     DataTypeName(dtype), FormatShape(ti.shape)));
             } else {
