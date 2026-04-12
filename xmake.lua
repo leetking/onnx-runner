@@ -100,7 +100,7 @@ target("gpt2")
             end
         end
         envs["ONNX_RUNNER_BIN"] = runner_target:targetfile()
-        envs["ONNX_RUNNER_MODEL"] = path.join(os.projectdir(), "models/gpt2/gpt2-lm-head-10.onnx")
+        envs["ONNX_RUNNER_MODEL"] = path.join(os.projectdir(), "models/gpt2/gpt2.onnx")
         local args = table.wrap(option.get("arguments"))
         os.execv("python3", table.join({"scripts/llm_server.py"}, args), {envs = envs})
     end)

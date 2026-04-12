@@ -10,6 +10,7 @@
 #include "spdlog/spdlog.h"
 
 #include "cli/input_loader.h"
+#include "cli/kv_cache.h"
 #include "cli/options.h"
 #include "onnx/graph.h"
 #include "runtime/session.h"
@@ -46,6 +47,20 @@ int RunInfer(Graph const& graph, Options const& opts)
     } else {
         input_count = LoadDummyInputs(graph, session);
         spdlog::info("Input:   (zeros)");
+    }
+
+    // KV-Cache 模型：注入空 past / attention_mask / position_ids
+    auto kv_mapping = DetectKvCache(graph);
+    if (kv_mapping.HasKvCache()) {
+        int64_t input_seq_len = 1;
+        for (auto const& name : graph.InputNames()) {
+            if (name == "input_ids" || name == "input1") {
+                auto const* t = session.GetOutput(name);
+                if (t) input_seq_len = t->GetShape().back();
+                break;
+            }
+        }
+        SetEmptyKvCacheInputs(kv_mapping, session, input_seq_len);
     }
     spdlog::info("Backend: {}", opts.backend);
     spdlog::info("");

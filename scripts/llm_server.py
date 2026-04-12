@@ -1,24 +1,23 @@
 #!/usr/bin/env python3
 """LLM 推理脚本：通过 onnx-runner serve 模式进行文本生成。
 
+支持两种 GPT2 模型：
+  - gpt2-lm-head-10.onnx (opset 10, 无 KV-Cache): 每次发完整序列
+  - gpt2.onnx (opset 14, 有 KV-Cache): 首次发完整 prompt，续生成只发 1 个新 token
+    KV-Cache 由 C++ serve 端自动管理。
+
 用法:
-    # 文本生成
-    python3 scripts/llm_serve.py generate -t "Once upon a time"
+    # 文本生成（KV-Cache 模型，速度更快）
+    python3 scripts/llm_server.py generate -t "Once upon a time"
 
-    # 交互模式
-    python3 scripts/llm_serve.py generate
-
-    # 数值对比验证（onnx-runner vs onnx reference）
-    python3 scripts/llm_serve.py verify -t "Hello, how are you?"
+    # 数值对比验证
+    python3 scripts/llm_server.py verify -t "Hello, how are you?"
 
     # 性能对比
-    python3 scripts/llm_serve.py bench -t "Hello" -n 5
+    python3 scripts/llm_server.py bench -t "Hello" -n 5
 
     # 显示 onnx-runner 日志
-    python3 scripts/llm_serve.py generate -t "Hello" -v
-
-    # 日志写入文件
-    python3 scripts/llm_serve.py generate -t "Hello" --log /tmp/serve.log
+    python3 scripts/llm_server.py generate -t "Hello" -v
 """
 
 import atexit
@@ -44,7 +43,7 @@ import serve_pb2
 _PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _DEFAULT_MODEL = os.environ.get(
     "ONNX_RUNNER_MODEL",
-    os.path.join(_PROJECT_ROOT, "models/gpt2/gpt2-lm-head-10.onnx"),
+    os.path.join(_PROJECT_ROOT, "models/gpt2/gpt2.onnx"),
 )
 _DEFAULT_RUNNER = os.environ.get(
     "ONNX_RUNNER_BIN",
@@ -66,11 +65,18 @@ def get_tokenizer():
 # 构造 / 解析 ServeRequest / ServeResponse
 # ---------------------------------------------------------------------------
 
-def make_serve_request(token_ids):
-    """将 token_ids (list[int]) 打包为 ServeRequest 二进制。"""
+def make_serve_request(token_ids, input_name="input_ids", input_ndim=2):
+    """将 token_ids (list[int]) 打包为 ServeRequest 二进制。
+
+    input_name: 模型输入名（"input_ids" for opset14, "input1" for opset10）
+    input_ndim: 输入维度数（2 for opset14 [1, seq], 3 for opset10 [1, 1, seq]）
+    """
     tp = onnx.TensorProto()
-    tp.name = "input1"
-    tp.dims.extend([1, 1, len(token_ids)])
+    tp.name = input_name
+    if input_ndim == 2:
+        tp.dims.extend([1, len(token_ids)])
+    else:
+        tp.dims.extend([1, 1, len(token_ids)])
     tp.data_type = onnx.TensorProto.INT64
     tp.int64_data.extend(token_ids)
     req = serve_pb2.ServeRequest()
@@ -86,16 +92,31 @@ def parse_serve_response(data):
 
 
 # ---------------------------------------------------------------------------
+# 模型类型检测
+# ---------------------------------------------------------------------------
+
+def detect_model_type(model_path):
+    """检测模型类型，返回 (input_name, input_ndim, has_kv_cache, logits_name)。"""
+    model = onnx.load(model_path, load_external_data=False)
+    input_names = [inp.name for inp in model.graph.input]
+    output_names = [out.name for out in model.graph.output]
+
+    if "input_ids" in input_names:
+        # opset 14 风格，KV-Cache 模型
+        has_kv = any(n.startswith("past_key_values.") for n in input_names)
+        logits_name = "logits" if "logits" in output_names else output_names[0]
+        return "input_ids", 2, has_kv, logits_name
+    else:
+        # opset 10 风格，无 KV-Cache
+        return input_names[0], 3, False, output_names[0]
+
+
+# ---------------------------------------------------------------------------
 # onnx-runner serve 长连接
 # ---------------------------------------------------------------------------
 
 class ServeConnection:
-    """管理 onnx-runner --serve 常驻进程的长连接。
-
-    协议：stdin/stdout 上 length-prefixed framing。
-      请求：写 "<length>\\n<payload>"
-      响应：读 "<length>\\n<payload>"
-    """
+    """管理 onnx-runner --serve 常驻进程的长连接。"""
 
     def __init__(self, model_path, verbose=0, log_file=None):
         cmd = [_DEFAULT_RUNNER, "--model", model_path, "--serve"]
@@ -104,7 +125,6 @@ class ServeConnection:
         if log_file:
             cmd.extend(["--log", log_file])
 
-        # 日志去向：有 --log 时静默，有 -v 时直通终端，否则丢弃
         if log_file:
             stderr_dest = subprocess.DEVNULL
         elif verbose > 0:
@@ -119,9 +139,13 @@ class ServeConnection:
             stderr=stderr_dest,
         )
 
+        # 检测模型类型
+        self.input_name, self.input_ndim, self.has_kv_cache, self.logits_name = \
+            detect_model_type(model_path)
+
     def infer(self, token_ids):
-        """发送一次推理请求，返回 logits ndarray。"""
-        payload = make_serve_request(token_ids)
+        """发送推理请求，返回 logits ndarray。"""
+        payload = make_serve_request(token_ids, self.input_name, self.input_ndim)
 
         header = f"{len(payload)}\n".encode("ascii")
         self.proc.stdin.write(header + payload)
@@ -139,10 +163,9 @@ class ServeConnection:
             )
 
         outputs = parse_serve_response(response_bytes)
-        return outputs["output1"]
+        return outputs[self.logits_name]
 
     def close(self):
-        """发送 length=0 终止信号，等待进程退出。"""
         try:
             if self.proc.stdin and not self.proc.stdin.closed:
                 self.proc.stdin.write(b"0\n")
@@ -162,13 +185,18 @@ class ServeConnection:
 _CONNECTIONS = {}
 
 
-def run_serve(model_path, token_ids, verbose=0, log_file=None):
-    """通过长连接调用 onnx-runner --serve 进行一次前向推理。"""
+def _get_connection(model_path, verbose=0, log_file=None):
     if model_path not in _CONNECTIONS:
         _CONNECTIONS[model_path] = ServeConnection(
             model_path, verbose=verbose, log_file=log_file,
         )
-    return _CONNECTIONS[model_path].infer(token_ids)
+    return _CONNECTIONS[model_path]
+
+
+def run_serve(model_path, token_ids, verbose=0, log_file=None):
+    """通过长连接调用 onnx-runner --serve 进行一次前向推理。"""
+    conn = _get_connection(model_path, verbose, log_file)
+    return conn.infer(token_ids)
 
 
 def close_all_connections():
@@ -189,9 +217,12 @@ def load_reference_session(model_path):
     return reference.ReferenceEvaluator(model)
 
 
-def run_reference(session, token_ids):
-    arr = np.array(token_ids, dtype=np.int64).reshape(1, 1, len(token_ids))
-    outputs = session.run(None, {"input1": arr})
+def run_reference(session, token_ids, input_name="input1", input_ndim=3):
+    if input_ndim == 2:
+        arr = np.array(token_ids, dtype=np.int64).reshape(1, len(token_ids))
+    else:
+        arr = np.array(token_ids, dtype=np.int64).reshape(1, 1, len(token_ids))
+    outputs = session.run(None, {input_name: arr})
     return outputs[0]
 
 
@@ -211,9 +242,23 @@ def cmd_verify(opts):
                              verbose=opts.verbose, log_file=opts.log_file)
     t_serve = time.monotonic() - t0
 
+    conn = _get_connection(opts.model)
+
+    # reference 仅在非 KV-Cache 模型时使用（KV-Cache 模型的 reference 需要额外输入）
+    if conn.has_kv_cache:
+        print(f"  serve:     {t_serve:.3f}s  shape={logits_serve.shape}")
+        print(f"  (reference comparison skipped for KV-Cache model)")
+        last_logits = logits_serve[0, -1, :]
+        top5 = np.argsort(last_logits)[::-1][:5]
+        print(f"  Top-5:")
+        for i, idx in enumerate(top5):
+            token_text = enc.decode_bytes([idx]).decode("utf-8", errors="replace")
+            print(f"    {i+1}. [{idx}] {token_text!r:>15s}  logit={last_logits[idx]:.4f}")
+        return
+
     t0 = time.monotonic()
     ref_session = load_reference_session(opts.model)
-    logits_ref = run_reference(ref_session, token_ids)
+    logits_ref = run_reference(ref_session, token_ids, conn.input_name, conn.input_ndim)
     t_ref = time.monotonic() - t0
 
     last_serve = logits_serve[0, 0, -1, :]
@@ -251,7 +296,7 @@ def greedy_next_token(logits_last):
     return int(np.argmax(logits_last))
 
 
-def top_k_sample(logits_last, k=40, temperature=1.0):
+def top_k_sample(logits_last, k=10, temperature=1.0):
     top_indices = np.argsort(logits_last)[::-1][:k]
     top_logits = logits_last[top_indices] / temperature
     top_logits -= top_logits.max()
@@ -274,18 +319,29 @@ def generate_one(opts, token_ids, use_reference=False, ref_session=None):
     enc = get_tokenizer()
     print(enc.decode(token_ids), end="", flush=True)
 
+    conn = _get_connection(opts.model, opts.verbose, opts.log_file)
+
     byte_buf = b""
     generated = 0
     t_start = time.monotonic()
 
+    # 首次推理发完整 prompt
+    send_ids = token_ids
+
     for _ in range(opts.max_length):
         if use_reference:
-            logits = run_reference(ref_session, token_ids)
+            logits = run_reference(ref_session, token_ids, conn.input_name, conn.input_ndim)
         else:
-            logits = run_serve(opts.model, token_ids,
+            logits = run_serve(opts.model, send_ids,
                                verbose=opts.verbose, log_file=opts.log_file)
 
-        last_logits = logits[0, 0, -1, :]
+        # 取最后一个位置的 logits
+        # KV-Cache: shape [1, seq_len, vocab] → [0, -1, :]
+        # 无 Cache: shape [1, 1, seq_len, vocab] → [0, 0, -1, :]
+        if logits.ndim == 3:
+            last_logits = logits[0, -1, :]
+        else:
+            last_logits = logits[0, 0, -1, :]
 
         if opts.sampling == "greedy":
             next_token = greedy_next_token(last_logits)
@@ -299,6 +355,13 @@ def generate_one(opts, token_ids, use_reference=False, ref_session=None):
         generated += 1
         byte_buf += enc.decode_bytes([next_token])
         byte_buf = _flush_utf8(byte_buf)
+
+        # KV-Cache 模型：后续只发新 token（C++ 端管理 cache）
+        # 无 Cache 模型：每次发完整序列
+        if conn.has_kv_cache:
+            send_ids = [next_token]
+        else:
+            send_ids = token_ids
 
     if byte_buf:
         print(byte_buf.decode("utf-8", errors="replace"), end="", flush=True)
@@ -360,16 +423,7 @@ def cmd_bench(opts):
         elapsed = time.monotonic() - t0
         times_serve.append(elapsed)
 
-    ref_session = load_reference_session(opts.model)
-    times_ref = []
-    for i in range(opts.rounds):
-        t0 = time.monotonic()
-        run_reference(ref_session, token_ids)
-        elapsed = time.monotonic() - t0
-        times_ref.append(elapsed)
-
-    print(f"  serve:     mean={np.mean(times_serve):.3f}s  min={np.min(times_serve):.3f}s  max={np.max(times_serve):.3f}s")
-    print(f"  reference: mean={np.mean(times_ref):.3f}s  min={np.min(times_ref):.3f}s  max={np.max(times_ref):.3f}s")
+    print(f"  serve: mean={np.mean(times_serve):.3f}s  min={np.min(times_serve):.3f}s  max={np.max(times_serve):.3f}s")
 
 
 # ---------------------------------------------------------------------------
@@ -379,7 +433,7 @@ def cmd_bench(opts):
 _COMMANDS = {
     "verify": (cmd_verify, "数值对比验证 serve vs reference"),
     "generate": (cmd_generate, "自回归文本生成"),
-    "bench": (cmd_bench, "性能对比 serve vs reference"),
+    "bench": (cmd_bench, "性能对比"),
 }
 
 
@@ -389,7 +443,7 @@ def make_parser():
         "Commands:\n"
         "  verify     数值对比验证 serve vs reference\n"
         "  generate   自回归文本生成（无 -t 时进入交互模式）\n"
-        "  bench      性能对比 serve vs reference"
+        "  bench      性能对比"
     )
     parser = OptionParser(usage=usage)
 
@@ -400,7 +454,7 @@ def make_parser():
     parser.add_option("-v", "--verbose", action="count", default=0,
                       help="显示 onnx-runner 日志（-v=info, -vv=debug, -vvv=trace）")
     parser.add_option("--log", dest="log_file", default=None,
-                      help="onnx-runner 日志写入文件（不输出到终端）")
+                      help="onnx-runner 日志写入文件")
 
     # generate
     parser.add_option("-l", "--max-length", type="int", default=50, dest="max_length",

@@ -46,15 +46,26 @@ bool Session::Run(std::string_view backend, std::vector<OpTiming>* timings)
     auto const& nodes = graph_->Nodes();
     auto const& registry = OpRegistry::Instance();
 
+    // 打印模型输入概要
+    for (auto const& name : graph_->InputNames()) {
+        auto it = tensors_.find(name);
+        if (it != tensors_.end() && !it->second.Empty()) {
+            spdlog::debug("  input:  {} {}", name, it->second);
+        } else {
+            spdlog::debug("  input:  {} (empty)", name);
+        }
+    }
+
     std::vector<OpTiming> local_timings;
     auto& dest = timings ? *timings : local_timings;
     dest.clear();
     dest.reserve(graph_->TopoOrder().size());
 
+    auto backend_type = BackendFromName(backend);
     for (int idx : graph_->TopoOrder()) {
         auto const& node = nodes[idx];
 
-        auto op = registry.Create(node.op_type, BackendFromName(backend));
+        auto op = registry.Create(node.op_type, backend_type);
         if (!op) {
             spdlog::warn("[{}] {} ({}): unregistered op",
                        node.index, node.op_type, node.name);
@@ -126,6 +137,14 @@ bool Session::Run(std::string_view backend, std::vector<OpTiming>* timings)
             spdlog::debug("  [{:2d}] {:>12} {:>8.3f}ms {:5.1f}%  {}",
                          t.index, t.op_type, t.elapsed_ms, pct, t.name);
             ++shown;
+        }
+    }
+
+    // 打印模型输出概要
+    for (auto const& name : graph_->OutputNames()) {
+        auto it = tensors_.find(name);
+        if (it != tensors_.end() && !it->second.Empty()) {
+            spdlog::debug("  output: {} {}", name, it->second);
         }
     }
 

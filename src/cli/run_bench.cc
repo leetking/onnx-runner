@@ -11,15 +11,48 @@
 #include "spdlog/spdlog.h"
 
 #include "cli/input_loader.h"
+#include "cli/kv_cache.h"
 #include "cli/options.h"
 #include "onnx/graph.h"
 #include "runtime/session.h"
 
 namespace onnx_runner {
 
+// 为 bench 迭代准备输入：加载文件输入或 dummy 输入，
+// 对 KV-Cache 模型自动注入空 past / attention_mask / position_ids。
+static bool PrepareInputs(Graph const& graph, Options const& opts,
+                          KvCacheMapping const& kv_mapping, Session& session)
+{
+    int64_t input_seq_len = 0;
+
+    if (!opts.input_path.empty()) {
+        if (LoadInputs(opts.input_path, graph, session) < 0) return false;
+    } else {
+        LoadDummyInputs(graph, session);
+    }
+
+    // 从已设置的输入中提取 seq_len
+    for (auto const& name : graph.InputNames()) {
+        if (name == "input_ids" || name == "input1") {
+            auto const* t = session.GetOutput(name);
+            if (t) input_seq_len = t->GetShape().back();
+            break;
+        }
+    }
+    if (input_seq_len == 0) input_seq_len = 1;
+
+    if (kv_mapping.HasKvCache()) {
+        SetEmptyKvCacheInputs(kv_mapping, session, input_seq_len);
+    }
+
+    return true;
+}
+
 int RunBench(Graph const& graph, Options const& opts)
 {
     using Clock = std::chrono::steady_clock;
+
+    auto kv_mapping = DetectKvCache(graph);
 
     spdlog::info("Benchmark: {} iterations, backend={}", opts.bench, opts.backend);
     if (!opts.input_path.empty()) {
@@ -27,24 +60,22 @@ int RunBench(Graph const& graph, Options const& opts)
     } else {
         spdlog::info("Input:     (zeros)");
     }
+    if (kv_mapping.HasKvCache()) {
+        spdlog::info("KV-Cache:  {} pairs (empty past for bench)", kv_mapping.present_to_past.size());
+    }
     spdlog::info("");
 
     // warmup
     {
         Session session;
         if (!Session::Build(graph, session)) return 1;
-        if (!opts.input_path.empty()) {
-            if (LoadInputs(opts.input_path, graph, session) < 0) return 1;
-        } else {
-            LoadDummyInputs(graph, session);
-        }
+        if (!PrepareInputs(graph, opts, kv_mapping, session)) return 1;
         session.Run(opts.backend);
     }
 
     std::vector<double> durations;
     durations.reserve(opts.bench);
 
-    // 按算子实例聚合：key = "index:op_type:name"，累积各轮耗时
     struct NodeStats {
         int index;
         std::string op_type;
@@ -53,10 +84,9 @@ int RunBench(Graph const& graph, Options const& opts)
     };
     std::unordered_map<int, NodeStats> node_stats;
 
-    // 按算子类型聚合
     struct TypeStats {
         double total_ms = 0.0;
-        int count = 0;  // 节点实例数（不是调用次数）
+        int count = 0;
     };
     std::unordered_map<std::string, TypeStats> type_stats;
 
@@ -67,11 +97,7 @@ int RunBench(Graph const& graph, Options const& opts)
             return 1;
         }
 
-        if (!opts.input_path.empty()) {
-            if (LoadInputs(opts.input_path, graph, session) < 0) return 1;
-        } else {
-            LoadDummyInputs(graph, session);
-        }
+        if (!PrepareInputs(graph, opts, kv_mapping, session)) return 1;
 
         std::vector<OpTiming> timings;
 
@@ -104,7 +130,7 @@ int RunBench(Graph const& graph, Options const& opts)
         }
     }
 
-    // 构建类型聚合（基于节点的平均耗时）
+    // 构建类型聚合
     for (auto const& [idx, ns] : node_stats) {
         auto& ts = type_stats[ns.op_type];
         ts.total_ms += ns.total_ms / opts.bench;
@@ -126,7 +152,7 @@ int RunBench(Graph const& graph, Options const& opts)
     spdlog::info("  max:    {:>10.3f} ms", durations.back());
     spdlog::info("  p95:    {:>10.3f} ms", p95);
 
-    // 按算子类型统计（按平均耗时降序）
+    // 按算子类型统计
     std::vector<std::pair<std::string, TypeStats>> type_vec(type_stats.begin(), type_stats.end());
     std::sort(type_vec.begin(), type_vec.end(),
               [](auto const& a, auto const& b) { return a.second.total_ms > b.second.total_ms; });
@@ -143,7 +169,7 @@ int RunBench(Graph const& graph, Options const& opts)
                      op_type, ts.count, ts.total_ms, pct);
     }
 
-    // 按算子实例 top-10（按平均耗时降序）
+    // 按算子实例 top-10
     std::vector<NodeStats const*> node_vec;
     node_vec.reserve(node_stats.size());
     for (auto const& [idx, ns] : node_stats) {

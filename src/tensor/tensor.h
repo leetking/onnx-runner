@@ -90,7 +90,7 @@ public:
     int64_t NumElements() const { return ShapeNumElements(shape_); }
     size_t NumBytes() const { return data_.size(); }
     int Rank() const { return static_cast<int>(shape_.size()); }
-    bool Empty() const { return data_.empty(); }
+    bool Empty() const { return data_.empty() && shape_.empty(); }
 
     // 类型化数据访问，debug assert 类型匹配。
     template <typename T>
