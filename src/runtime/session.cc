@@ -80,15 +80,15 @@ bool Session::SetInput(std::string const& name, Tensor tensor)
     return true;
 }
 
-bool Session::Run(std::string_view backend, std::vector<OpTiming>* timings)
+bool Session::Run(std::string_view backend, std::vector<OpTrace>* traces)
 {
     using Clock = std::chrono::steady_clock;
 
     auto const& nodes = graph_->Nodes();
     auto const& registry = OpRegistry::Instance();
 
-    std::vector<OpTiming> local_timings;
-    auto& dest = timings ? *timings : local_timings;
+    std::vector<OpTrace> local_traces;
+    auto& dest = traces ? *traces : local_traces;
     dest.clear();
     dest.reserve(runtime_topo_.size());
 
@@ -121,7 +121,18 @@ bool Session::Run(std::string_view backend, std::vector<OpTiming>* timings)
         auto t1 = Clock::now();
         double elapsed_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
 
-        dest.push_back({node.index, node.op_type, node.name, elapsed_ms});
+        OpTrace trace{node.index, node.op_type, node.name, elapsed_ms, {}, {}};
+        for (auto const* in : *inputs) {
+            if (in) {
+                trace.inputs.push_back({in->GetDataType(), in->GetShape()});
+            } else {
+                trace.inputs.push_back({});
+            }
+        }
+        for (auto const* out : outputs) {
+            trace.outputs.push_back({out->GetDataType(), out->GetShape()});
+        }
+        dest.push_back(std::move(trace));
 
         spdlog::trace("[{}] {} ({}) {:.3f}ms", node.index, node.op_type, node.name, elapsed_ms);
     }

@@ -12,12 +12,20 @@ namespace onnx_runner {
 
 class Graph;
 
-// 单个算子的执行耗时记录。
-struct OpTiming {
+// 单个张量的元信息摘要（dtype + shape）。
+struct TensorMeta {
+    DataType dtype = DataType::kUndefined;
+    Shape shape;
+};
+
+// 单个算子的执行追踪记录。
+struct OpTrace {
     int index;
     std::string op_type;
     std::string name;
     double elapsed_ms;
+    std::vector<TensorMeta> inputs;
+    std::vector<TensorMeta> outputs;
 };
 
 // 推理会话，管理张量生命周期并驱动算子执行。
@@ -42,7 +50,7 @@ public:
     // 按拓扑序执行所有节点。未注册的算子跳过并警告。
     // backend 指定后端名称（"cpu", "vulkan" 等），找不到时 fallback 到 "cpu"。
     // timings 非空时收集每个算子的执行耗时。
-    bool Run(std::string_view backend="cpu", std::vector<OpTiming>* timings=nullptr);
+    bool Run(std::string_view backend="cpu", std::vector<OpTrace>* traces=nullptr);
 
     // 清除非 initializer 的中间张量，保留权重，准备下一次推理。
     void Reset();

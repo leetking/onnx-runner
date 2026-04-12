@@ -12,7 +12,7 @@
 #include "cli/input_loader.h"
 #include "cli/kv_cache.h"
 #include "cli/options.h"
-#include "cli/timing.h"
+#include "cli/trace.h"
 #include "onnx/graph.h"
 #include "runtime/session.h"
 #include "tensor/tensor.h"
@@ -56,13 +56,13 @@ int RunInfer(Graph const& graph, Options const& opts)
     spdlog::info("");
 
     // 推理
-    std::vector<OpTiming> timings;
-    if (!session.Run(opts.backend, &timings)) {
+    std::vector<OpTrace> traces;
+    if (!session.Run(opts.backend, &traces)) {
         spdlog::error("inference failed");
         return 1;
     }
 
-    PrintTimingSummary(timings);
+    PrintTraceSummary(traces);
 
     // 输出
     spdlog::info("Output:");

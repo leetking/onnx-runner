@@ -34,6 +34,10 @@ Tensor MakeTensor(Shape shape, std::initializer_list<T> data)
         dtype = DataType::kInt64;
     } else if constexpr (std::is_same_v<T, bool>) {
         dtype = DataType::kBool;
+    } else if constexpr (std::is_same_v<T, uint8_t>) {
+        dtype = DataType::kUint8;
+    } else if constexpr (std::is_same_v<T, int8_t>) {
+        dtype = DataType::kInt8;
     } else {
         static_assert(!std::is_same_v<T, T>, "unsupported tensor element type");
     }

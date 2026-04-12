@@ -14,7 +14,7 @@
 #include "cli/input_loader.h"
 #include "cli/kv_cache.h"
 #include "cli/options.h"
-#include "cli/timing.h"
+#include "cli/trace.h"
 #include "onnx/graph.h"
 #include "runtime/session.h"
 
@@ -101,10 +101,10 @@ int RunBench(Graph const& graph, Options const& opts)
 
         if (!PrepareInputs(graph, opts, kv_mapping, session)) return 1;
 
-        std::vector<OpTiming> timings;
+        std::vector<OpTrace> traces;
 
         auto t0 = Clock::now();
-        if (!session.Run(opts.backend, &timings)) {
+        if (!session.Run(opts.backend, &traces)) {
             spdlog::error("iteration {} failed", iter);
             return 1;
         }
@@ -114,7 +114,7 @@ int RunBench(Graph const& graph, Options const& opts)
         durations.push_back(ms);
         spdlog::info("  [{:>3d}/{:>3d}] {:.3f} ms", iter + 1, opts.iterations, ms);
 
-        for (auto const& t : timings) {
+        for (auto const& t : traces) {
             auto& ns = node_stats[t.index];
             if (ns.op_type.empty()) {
                 ns.index = t.index;
@@ -164,14 +164,14 @@ int RunBench(Graph const& graph, Options const& opts)
     }
 
     // 按算子实例 top-10（平均耗时）
-    std::vector<OpTiming> avg_timings;
-    avg_timings.reserve(node_stats.size());
+    std::vector<OpTrace> avg_traces;
+    avg_traces.reserve(node_stats.size());
     for (auto const& [idx, ns] : node_stats) {
-        avg_timings.push_back({ns.index, ns.op_type, ns.name, ns.total_ms / opts.iterations});
+        avg_traces.push_back({ns.index, ns.op_type, ns.name, ns.total_ms / opts.iterations, {}, {}});
     }
 
     spdlog::info("");
-    PrintTimingSummary(avg_timings, 10, spdlog::level::info);
+    PrintTraceSummary(avg_traces, 10, spdlog::level::info);
 
     return 0;
 }
