@@ -123,14 +123,15 @@ bool ComputePipeline::Dispatch(std::vector<vk::Buffer> const& buffers,
     // 一次性 descriptor pool
     vk::DescriptorPoolSize pool_size{vk::DescriptorType::eStorageBuffer, num_buffers_};
     vk::DescriptorPoolCreateInfo pool_ci{{}, 1, pool_size};
-    auto [pool_result, desc_pool] = device.createDescriptorPool(pool_ci);
+    auto [pool_result, pool_handle] = device.createDescriptorPool(pool_ci);
     if (pool_result != vk::Result::eSuccess) {
         spdlog::error("ComputePipeline::Dispatch: failed to create descriptor pool: {}",
                       pool_result);
         return false;
     }
+    vk::DescriptorPool desc_pool = pool_handle;
     // descriptor pool 销毁时自动释放其中所有 descriptor set，无需单独 free
-    auto cleanup_pool = ScopeGuard([&] { device.destroyDescriptorPool(desc_pool); });
+    auto cleanup_pool = ScopeGuard([&device, desc_pool] { device.destroyDescriptorPool(desc_pool); });
 
     // 分配 descriptor set
     vk::DescriptorSetAllocateInfo ds_alloc{desc_pool, descriptor_set_layout_};

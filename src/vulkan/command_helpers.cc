@@ -18,8 +18,8 @@ bool SubmitOneTimeCommands(vk::Device device, vk::CommandPool pool, vk::Queue qu
         spdlog::error("SubmitOneTimeCommands: failed to allocate command buffer: {}", alloc_result);
         return false;
     }
-    auto cmd = cmd_buffers[0];
-    auto cleanup_cmd = ScopeGuard([&] { device.freeCommandBuffers(pool, cmd); });
+    vk::CommandBuffer cmd = cmd_buffers[0];
+    auto cleanup_cmd = ScopeGuard([&device, &pool, cmd] { device.freeCommandBuffers(pool, cmd); });
 
     vk::CommandBufferBeginInfo begin_info{vk::CommandBufferUsageFlagBits::eOneTimeSubmit};
     auto begin_result = cmd.begin(begin_info);
@@ -36,12 +36,13 @@ bool SubmitOneTimeCommands(vk::Device device, vk::CommandPool pool, vk::Queue qu
         return false;
     }
 
-    auto [fence_result, fence] = device.createFence({});
+    auto [fence_result, fence_handle] = device.createFence({});
     if (fence_result != vk::Result::eSuccess) {
         spdlog::error("SubmitOneTimeCommands: failed to create fence: {}", fence_result);
         return false;
     }
-    auto cleanup_fence = ScopeGuard([&] { device.destroyFence(fence); });
+    vk::Fence fence = fence_handle;
+    auto cleanup_fence = ScopeGuard([&device, fence] { device.destroyFence(fence); });
 
     vk::SubmitInfo submit_info{{}, {}, cmd};
     auto submit_result = queue.submit(submit_info, fence);

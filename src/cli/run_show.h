@@ -1,4 +1,4 @@
-// --info 模式：打印模型详细信息。
+// --show 模式：打印模型详细信息。
 #pragma once
 
 namespace onnx {
@@ -9,6 +9,6 @@ namespace onnx_runner {
 
 class Graph;
 
-int RunInfo(Graph const& graph, onnx::ModelProto const& model);
+int RunShow(Graph const& graph, onnx::ModelProto const& model);
 
 }  // namespace onnx_runner

@@ -1,17 +1,20 @@
 #!/usr/bin/env python3
 """GPT-2 推理脚本：通过 onnx-runner serve 模式进行文本生成。
 
-支持三种模型变体（通过 --variant 选择）：
-  - fp32   : gpt2.onnx (opset 14, KV-Cache, 476MB) — 默认
-  - int8   : gpt2-int8.onnx (opset 14, KV-Cache, 267MB) — 量化版
-  - legacy : gpt2-lm-head-10.onnx (opset 10, 无 KV-Cache, 635MB) — 旧版参考
+模型通过 --size 和 --quant 两个参数组合选择：
+  --size small (默认)     gpt2 (117M params)
+  --size medium           gpt2-medium (345M params)
+
+  --quant fp32 (默认)     全精度
+  --quant int8            INT8 量化
+  --quant legacy          旧版 opset10 无 KV-Cache（仅 small）
 
 用法:
-    # 文本生成（默认 fp32）
+    # 文本生成（默认 gpt2 fp32）
     python3 scripts/gpt2_server.py generate -t "Once upon a time"
 
-    # 使用 int8 量化版
-    python3 scripts/gpt2_server.py generate -t "Once upon a time" --variant int8
+    # 使用 gpt2-medium int8
+    python3 scripts/gpt2_server.py generate -t "Once upon a time" --size medium --quant int8
 
     # 数值对比验证
     python3 scripts/gpt2_server.py verify -t "Hello, how are you?"
@@ -19,8 +22,8 @@
     # 性能对比
     python3 scripts/gpt2_server.py bench -t "Hello" -n 5
 
-    # 显示 onnx-runner debug 日志
-    python3 scripts/gpt2_server.py generate -t "Hello" -v 3
+    # 使用 vulkan 后端
+    python3 scripts/gpt2_server.py generate -t "Hello" -b vulkan
 """
 
 import atexit
@@ -51,20 +54,32 @@ _DEFAULT_RUNNER = os.environ.get(
 )
 
 _VARIANTS = {
-    "fp32": "gpt2.onnx",
-    "int8": "gpt2-int8.onnx",
-    "legacy": "gpt2-lm-head-10.onnx",
+    # (size, quant) → filename
+    ("small", "fp32"): "gpt2.onnx",
+    ("small", "int8"): "gpt2-int8.onnx",
+    ("small", "legacy"): "gpt2-lm-head-10.onnx",
+    ("medium", "fp32"): "gpt2-medium.onnx",
+    ("medium", "int8"): "gpt2-medium-int8.onnx",
 }
 
 _GPT2_EOS = 50256
 
 
 def resolve_model_path(opts):
-    """根据 --model 或 --variant 确定模型路径。--model 优先。"""
+    """根据 --model 或 --size/--quant 确定模型路径。--model 优先。"""
     if opts.model:
         return opts.model
-    filename = _VARIANTS[opts.variant]
-    return os.path.join(_MODEL_DIR, filename)
+    key = (opts.size, opts.quant)
+    if key not in _VARIANTS:
+        raise SystemExit(f"Error: no model for --size {opts.size} --quant {opts.quant}")
+    return os.path.join(_MODEL_DIR, _VARIANTS[key])
+
+
+def model_label(opts):
+    """返回模型的可读标签，如 'gpt2-medium int8'。"""
+    if opts.model:
+        return os.path.basename(opts.model)
+    return f"gpt2-{opts.size} {opts.quant}" if opts.size != "small" else f"gpt2 {opts.quant}"
 
 
 # ---------------------------------------------------------------------------
@@ -132,8 +147,10 @@ def detect_model_type(model_path):
 class ServeConnection:
     """管理 onnx-runner --serve 常驻进程的长连接。"""
 
-    def __init__(self, model_path, verbose=2, log_file=None):
+    def __init__(self, model_path, verbose=2, log_file=None, backend="cpu"):
         cmd = [_DEFAULT_RUNNER, "serve", model_path]
+        if backend != "cpu":
+            cmd.extend(["-b", backend])
         if verbose != 2:
             cmd.extend(["-v", str(verbose)])
         if log_file:
@@ -199,17 +216,18 @@ class ServeConnection:
 _CONNECTIONS = {}
 
 
-def _get_connection(model_path, verbose=2, log_file=None):
-    if model_path not in _CONNECTIONS:
-        _CONNECTIONS[model_path] = ServeConnection(
-            model_path, verbose=verbose, log_file=log_file,
+def _get_connection(model_path, verbose=2, log_file=None, backend="cpu"):
+    key = (model_path, backend)
+    if key not in _CONNECTIONS:
+        _CONNECTIONS[key] = ServeConnection(
+            model_path, verbose=verbose, log_file=log_file, backend=backend,
         )
-    return _CONNECTIONS[model_path]
+    return _CONNECTIONS[key]
 
 
-def run_serve(model_path, token_ids, verbose=2, log_file=None):
+def run_serve(model_path, token_ids, verbose=2, log_file=None, backend="cpu"):
     """通过长连接调用 onnx-runner --serve 进行一次前向推理。"""
-    conn = _get_connection(model_path, verbose, log_file)
+    conn = _get_connection(model_path, verbose, log_file, backend)
     return conn.infer(token_ids)
 
 
@@ -250,15 +268,16 @@ def cmd_verify(opts):
     token_ids = enc.encode(text)
     model_path = resolve_model_path(opts)
 
-    print(f"Model:   {os.path.basename(model_path)} ({opts.variant})")
+    print(f"Model:   {model_label(opts)}")
     print(f"Input:   {text!r}  tokens={token_ids}")
 
     t0 = time.monotonic()
     logits_serve = run_serve(model_path, token_ids,
-                             verbose=opts.verbose, log_file=opts.log_file)
+                             verbose=opts.verbose, log_file=opts.log_file,
+                             backend=opts.backend)
     t_serve = time.monotonic() - t0
 
-    conn = _get_connection(model_path)
+    conn = _get_connection(model_path, backend=opts.backend)
 
     # reference 仅在非 KV-Cache 模型时使用（KV-Cache 模型的 reference 需要额外输入）
     if conn.has_kv_cache:
@@ -335,7 +354,7 @@ def generate_one(opts, model_path, token_ids, use_reference=False, ref_session=N
     enc = get_tokenizer()
     print(enc.decode(token_ids), end="", flush=True)
 
-    conn = _get_connection(model_path, opts.verbose, opts.log_file)
+    conn = _get_connection(model_path, opts.verbose, opts.log_file, opts.backend)
 
     byte_buf = b""
     generated = 0
@@ -349,7 +368,8 @@ def generate_one(opts, model_path, token_ids, use_reference=False, ref_session=N
             logits = run_reference(ref_session, token_ids, conn.input_name, conn.input_ndim)
         else:
             logits = run_serve(model_path, send_ids,
-                               verbose=opts.verbose, log_file=opts.log_file)
+                               verbose=opts.verbose, log_file=opts.log_file,
+                               backend=opts.backend)
 
         # 取最后一个位置的 logits
         # KV-Cache: shape [1, seq_len, vocab] → [0, -1, :]
@@ -396,7 +416,7 @@ def cmd_generate(opts):
     enc = get_tokenizer()
     model_path = resolve_model_path(opts)
 
-    use_reference = opts.backend == "reference"
+    use_reference = opts.reference
     ref_session = None
     if use_reference:
         print("Loading onnx reference model...")
@@ -407,7 +427,7 @@ def cmd_generate(opts):
         token_ids = enc.encode(opts.text)
         generate_one(opts, model_path, token_ids, use_reference, ref_session)
     else:
-        print(f"Interactive mode ({os.path.basename(model_path)}, Ctrl+D to exit)")
+        print(f"Interactive mode ({model_label(opts)}, Ctrl+D to exit)")
         print("=" * 40)
         while True:
             try:
@@ -438,7 +458,8 @@ def cmd_bench(opts):
     for i in range(opts.rounds):
         t0 = time.monotonic()
         run_serve(model_path, token_ids,
-                  verbose=opts.verbose, log_file=opts.log_file)
+                  verbose=opts.verbose, log_file=opts.log_file,
+                  backend=opts.backend)
         elapsed = time.monotonic() - t0
         times_serve.append(elapsed)
 
@@ -457,7 +478,6 @@ _COMMANDS = {
 
 
 def make_parser():
-    variant_help = ", ".join(f"{k} ({v})" for k, v in _VARIANTS.items())
     usage = (
         "%prog <command> [options]\n\n"
         "Commands:\n"
@@ -467,12 +487,18 @@ def make_parser():
     )
     parser = OptionParser(usage=usage)
 
-    parser.add_option("--variant", default="fp32",
-                      help=f"模型变体: {variant_help} [default: %default]")
+    parser.add_option("--size", default="small",
+                      help="模型规模: small, medium [default: %default]")
+    parser.add_option("--quant", default="fp32",
+                      help="量化类型: fp32, int8, legacy [default: %default]")
     parser.add_option("-m", "--model", default=None,
-                      help="手动指定模型路径（覆盖 --variant）")
+                      help="手动指定模型路径（覆盖 --size/--quant）")
     parser.add_option("-t", "--text", default=None,
                       help="输入文本")
+    parser.add_option("-b", "--backend", default="cpu",
+                      help="onnx-runner 计算后端: cpu, vulkan [default: %default]")
+    parser.add_option("--reference", action="store_true", default=False,
+                      help="使用 onnx reference 实现替代 onnx-runner（仅 generate）")
     parser.add_option("-v", "--verbose", type="int", default=2,
                       help="onnx-runner 日志级别 (0=error, 1=warn, 2=info, 3=debug, 4=trace) [default: %default]")
     parser.add_option("--log", dest="log_file", default=None,
@@ -481,8 +507,6 @@ def make_parser():
     # generate
     parser.add_option("-l", "--max-length", type="int", default=50, dest="max_length",
                       help="最大生成 token 数 [default: %default]")
-    parser.add_option("-b", "--backend", default="serve",
-                      help="推理后端: serve | reference [default: %default]")
     parser.add_option("-s", "--sampling", default="top_k",
                       help="采样策略: greedy | top_k [default: %default]")
     parser.add_option("-k", "--top-k", type="int", default=10, dest="top_k",
@@ -507,8 +531,9 @@ def main():
     if command not in _COMMANDS:
         parser.error(f"unknown command: {command!r} (choose from: {', '.join(_COMMANDS)})")
 
-    if opts.variant not in _VARIANTS:
-        parser.error(f"unknown variant: {opts.variant!r} (choose from: {', '.join(_VARIANTS)})")
+    if not opts.model and (opts.size, opts.quant) not in _VARIANTS:
+        parser.error(f"no model for --size {opts.size} --quant {opts.quant} "
+                     f"(available: {', '.join(f'{s} {q}' for s, q in _VARIANTS)})")
 
     handler, _ = _COMMANDS[command]
     handler(opts)

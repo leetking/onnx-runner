@@ -1,12 +1,45 @@
 // CPU Expand 算子实现。
-// 将输入张量 broadcast 到指定 shape。等价于 numpy.broadcast_to。
+//
+// 将输入张量 broadcast 到指定 shape，等价于 numpy.broadcast_to。
+// 输入的每个维度要么与目标 shape 相同，要么为 1（可广播）。
+// 支持任意 dtype（按字节 memcpy）。
 //
 // 输入:
-//   input: 待扩展的张量
-//   shape: int64 一维张量，目标 shape
+//   input  (T)        源张量
+//   shape  (int64)    目标 shape，一维 int64 张量
 //
 // 输出:
-//   output: broadcast 后的张量（数据拷贝）
+//   output (T)        广播后的张量，dtype 与 input 相同
+//
+// 计算步骤:
+//   1. 读取 shape 输入得到目标维度
+//   2. 对 input shape 和目标 shape 做 numpy broadcast 校验
+//   3. 遍历输出每个 flat index，展开为多维坐标，
+//      对 size=1 的维度映射坐标为 0，取输入对应元素
+//
+// 示例 (标量 broadcast):
+//   input = 3.0           shape=[3]
+//   output = [3.0, 3.0, 3.0]
+//
+// 示例 (行 broadcast):
+//   input = [[1, 2, 3]]   shape=[2, 3]    (input shape=[1, 3])
+//   output = [[1, 2, 3],
+//             [1, 2, 3]]
+//
+// 示例 (列 broadcast):
+//   input = [[1],          shape=[2, 3]    (input shape=[2, 1])
+//            [2]]
+//   output = [[1, 1, 1],
+//             [2, 2, 2]]
+//
+// 示例 (高维 broadcast):
+//   input shape=[1, 3, 1],  target shape=[2, 3, 4]
+//   output shape=[2, 3, 4]
+//   维度 0: 1→2 广播，维度 1: 3=3 不变，维度 2: 1→4 广播
+//
+// 示例 (增加前导维度):
+//   input shape=[3],  target shape=[2, 3]
+//   等价于先 reshape 为 [1, 3]，再沿维度 0 广播为 [2, 3]
 #include "ops/cpu/expand.h"
 
 #include <cstring>

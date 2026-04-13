@@ -9,7 +9,7 @@
 #include "cli/log.h"
 #include "cli/options.h"
 #include "cli/run_bench.h"
-#include "cli/run_info.h"
+#include "cli/run_show.h"
 #include "cli/run_infer.h"
 #include "cli/run_serve.h"
 #include "onnx/graph.h"
@@ -23,7 +23,7 @@ static void PrintUsage(char const* prog)
         "Commands:\n"
         "  infer   Run inference (default)\n"
         "  bench   Benchmark performance\n"
-        "  info    Show model information\n"
+        "  show    Show model information\n"
         "  serve   Start length-prefixed serve mode\n"
         "\n"
         "Options:\n"
@@ -38,14 +38,14 @@ static void PrintUsage(char const* prog)
         "Examples:\n"
         "  {} infer models/mnist-8.onnx -i tests/test_7.pgm\n"
         "  {} bench models/mnist-8.onnx -n 10\n"
-        "  {} info models/mnist-8.onnx\n"
+        "  {} show models/mnist-8.onnx\n"
         "  {} serve models/mnist-8.onnx\n",
         prog, prog, prog, prog, prog);
 }
 
 static bool IsKnownCommand(std::string_view arg)
 {
-    return arg == "infer" || arg == "bench" || arg == "info" || arg == "serve";
+    return arg == "infer" || arg == "bench" || arg == "show" || arg == "serve";
 }
 
 static bool ParseArgs(int argc, char* argv[], onnx_runner::Options& opts)
@@ -149,8 +149,8 @@ int main(int argc, char* argv[])
 
     // 分派到各模式
     int ret = 0;
-    if (opts.command == "info") {
-        ret = onnx_runner::RunInfo(graph, model);
+    if (opts.command == "show") {
+        ret = onnx_runner::RunShow(graph, model);
     } else if (opts.command == "serve") {
         ret = onnx_runner::RunServe(graph, opts);
     } else if (opts.command == "bench") {

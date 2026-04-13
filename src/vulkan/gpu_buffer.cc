@@ -82,12 +82,13 @@ GpuBuffer GpuBuffer::CreateBuffer(vk::Device device, vk::PhysicalDevice physical
                                    vk::DeviceSize size, vk::BufferUsageFlags usage,
                                    vk::MemoryPropertyFlags mem_props)
 {
-    auto [buf_result, buffer] = device.createBuffer({{}, size, usage});
+    auto [buf_result, buf_handle] = device.createBuffer({{}, size, usage});
     if (buf_result != vk::Result::eSuccess) {
         spdlog::error("GpuBuffer: failed to create buffer: {}", buf_result);
         return {};
     }
-    auto cleanup_buffer = ScopeGuard([&] { device.destroyBuffer(buffer); });
+    vk::Buffer buffer = buf_handle;
+    auto cleanup_buffer = ScopeGuard([&device, buffer] { device.destroyBuffer(buffer); });
 
     // 根据size 和 usage 得到内存的分配约束（alignment, size，mem_type）
     // mem_type 表明如何访问这块内存（访问策略），同一块VRAM即可当作DeviceLocal，也可以当作HostVisible（map方式CPU使用）
@@ -110,12 +111,13 @@ GpuBuffer GpuBuffer::CreateBuffer(vk::Device device, vk::PhysicalDevice physical
         return {};
     }
 
-    auto [mem_result, memory] = device.allocateMemory({mem_reqs.size, mem_type});
+    auto [mem_result, mem_handle] = device.allocateMemory({mem_reqs.size, mem_type});
     if (mem_result != vk::Result::eSuccess) {
         spdlog::error("GpuBuffer: failed to allocate memory: {}", mem_result);
         return {};
     }
-    auto cleanup_memory = ScopeGuard([&] { device.freeMemory(memory); });
+    vk::DeviceMemory memory = mem_handle;
+    auto cleanup_memory = ScopeGuard([&device, memory] { device.freeMemory(memory); });
 
     auto bind_result = device.bindBufferMemory(buffer, memory, 0);      // buffer（逻辑设备）绑定到 memory（物理设备）
     if (bind_result != vk::Result::eSuccess) {

@@ -44,9 +44,9 @@ class TestCLI(unittest.TestCase):
         _require_runner()
 
     def test_info(self):
-        """info 子命令正常退出。"""
+        """show 子命令正常退出。"""
         _require_model()
-        result = _run([RUNNER, "info", MODEL])
+        result = _run([RUNNER, "show", MODEL])
         self.assertEqual(result.returncode, 0, result.stderr[:500])
 
     def test_infer_dummy(self):
@@ -93,7 +93,7 @@ class TestCLI(unittest.TestCase):
     def test_backend_flag(self):
         """-b cpu 正常工作。"""
         _require_model()
-        result = _run([RUNNER, "info", MODEL, "-b", "cpu"])
+        result = _run([RUNNER, "show", MODEL, "-b", "cpu"])
         self.assertEqual(result.returncode, 0, result.stderr[:500])
 
 

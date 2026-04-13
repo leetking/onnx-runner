@@ -133,7 +133,7 @@ src/
     options.h                   命令行选项结构
     log.{h,cc}                  统一日志初始化（spdlog）
     input_loader.{h,cc}         输入加载（JSONL / PGM / dummy）
-    run_info.{h,cc}             --info 模式
+    run_show.{h,cc}             --show 模式
     run_infer.{h,cc}            普通推理模式
     run_bench.{h,cc}            benchmark 模式
     run_serve.{h,cc}            serve 常驻模式

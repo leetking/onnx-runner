@@ -29,7 +29,8 @@
 //   1. 获取 axes（从输入或属性），计算输出 rank = 原 rank + len(axes)
 //   2. 规范化负索引（基于输出 rank），排序
 //   3. 从 dim 0 到 out_rank-1 构建输出 shape：
-//      若当前位置在 axes 中 → 插入 1，否则 → 从输入 shape 取下一个维度
+//      * 若当前位置在 axes 中 → 插入 1，否则 → 从输入 shape 取下一个维度
+//      * axes中的索引放置1，原来的shape元素顺序摆放
 //   4. clone 数据 + reshape
 //
 // Unsqueeze 示例:

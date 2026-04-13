@@ -194,6 +194,7 @@ int LoadDummyInputs(Graph const& graph, Session& session)
         Shape shape(info.shape.begin(), info.shape.end());
         for (auto& d : shape) {
             if (d < 0) d = 1;
+            //if (d < 0) d = 16;          // 默认填充 16，多点运算
         }
         auto dtype = info.data_type;
         Tensor dummy(shape, dtype);

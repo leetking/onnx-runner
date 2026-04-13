@@ -1,5 +1,5 @@
-// --info 模式实现。
-#include "cli/run_info.h"
+// --show 模式实现。
+#include "cli/run_show.h"
 
 #include <set>
 #include <string>
@@ -12,7 +12,7 @@
 
 namespace onnx_runner {
 
-int RunInfo(Graph const& graph, onnx::ModelProto const& model)
+int RunShow(Graph const& graph, onnx::ModelProto const& model)
 {
     auto opset = model.opset_import_size() > 0 ? model.opset_import(0).version() : 0;
 
